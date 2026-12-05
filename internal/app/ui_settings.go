@@ -837,6 +837,7 @@ func (a *app) settingsAccountPage(k *settingsKit) {
 			})
 		})
 	})
+	a.unlockSettings(k)
 }
 
 // scrobbleRow is whether the plays count on NetEase, under the account.
@@ -1105,6 +1106,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 		})
 		a.downloadLayoutRows(k)
 	})
+	a.exportSettings(k)
 	k.group("本地音乐", func() {
 		for _, dir := range s.LocalFolders {
 			k.row(filepath.Base(dir), dir, func() {

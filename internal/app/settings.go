@@ -320,6 +320,17 @@ type settings struct {
 	// DownloadFolder is where the songs they download are kept; empty for
 	// the Cloudy Downloads folder among their music.
 	DownloadFolder string `json:"downloadFolder,omitempty"`
+
+	// UnlockIP is the mainland address the overseas unlock gives
+	// (overseas.go); empty for unlock.DefaultIP. UnlockLast is when it last
+	// worked, in Unix seconds. UnlockNoAuto keeps opening the app from
+	// refreshing by itself.
+	UnlockIP     string `json:"unlockIP,omitempty"`
+	UnlockLast   int64  `json:"unlockLast,omitempty"`
+	UnlockNoAuto bool   `json:"unlockNoAuto,omitempty"`
+	// ExportFolder is where 导出我的数据 writes (exports.go); empty for
+	// 「Cloudy 导出」 beside the downloads.
+	ExportFolder string `json:"exportFolder,omitempty"`
 	// CacheFolder is the folder the songs played are kept in, in a folder of
 	// their own; empty for the app's cache directory.
 	CacheFolder string `json:"cacheFolder,omitempty"`

@@ -43,6 +43,7 @@ func (a *app) boot() {
 		}
 		a.post(func() {
 			a.signedIn(prof)
+			a.unlockAtLaunch()
 		})
 	}()
 }

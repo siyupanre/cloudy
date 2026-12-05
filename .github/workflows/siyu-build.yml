@@ -1,0 +1,78 @@
+# This fork's build: every push to main, or by hand from the Actions tab,
+# checks the code and builds the Windows installer, then puts it on a
+# release of its own (build-<number>) to download. It takes no secrets: the
+# fork has no update feed, so nothing is signed (mygo build only warns).
+name: Build (fork)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the release with the installer
+
+concurrency:
+  group: siyu-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: 0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: |
+          out=$(gofmt -l internal main.go)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+      - name: Vet (Windows)
+        env:
+          GOOS: windows
+        run: go vet ./internal/unlock ./internal/export ./internal/netease ./internal/app
+      - name: Test the fork's packages
+        run: go test ./internal/unlock ./internal/export
+      - name: Install NSIS, for the installer
+        # The runner's own Ubuntu mirrors have failed to resolve at times:
+        # another mirror then, as upstream's release does.
+        run: |
+          sudo apt-get update && sudo apt-get install -y nsis && exit 0
+          list=/etc/apt/sources.list.d/fallback-mirror.list
+          for mirror in http://mirrors.edge.kernel.org/ubuntu http://mirror.us.leaseweb.net/ubuntu; do
+            echo "deb $mirror $(lsb_release -cs) main universe" | sudo tee "$list"
+            opts="-o Dir::Etc::sourcelist=$list -o Dir::Etc::sourceparts=-"
+            sudo apt-get update $opts && sudo apt-get install -y $opts nsis && exit 0
+          done
+          exit 1
+      - name: Build
+        run: go tool mygo build -platform "windows/amd64"
+      - name: Gather the installer
+        run: |
+          version=$(jq -r .version mygo.json)
+          installer=$(find build -name "cloudy-setup-*-amd64.exe" | head -1)
+          test -n "$installer"
+          mkdir upload
+          cp "$installer" "upload/Cloudy-$version-build$GITHUB_RUN_NUMBER-amd64-windows-setup.exe"
+          ls -la upload
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Cloudy-windows-amd64
+          path: upload/*.exe
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Cloudy（fork）Windows 安装包，从 $(git log -1 --format=%h) 编译。"
+            echo
+            echo "最近的改动："
+            git log -5 --format='- %s'
+          } > "$RUNNER_TEMP/notes.md"
+          gh release create "build-$GITHUB_RUN_NUMBER" upload/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$VERSION（build $GITHUB_RUN_NUMBER）" \
+            --notes-file "$RUNNER_TEMP/notes.md" --latest

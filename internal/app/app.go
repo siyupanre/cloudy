@@ -492,9 +492,9 @@ func Run() error {
 		copyFormerData()
 	}
 	mygo.App.SetLanguages(appLanguage)
-	// An isolated profile too, where only its own copy would update and
-	// only when asked (UpdateChecks is off below).
-	a.useUpdater()
+	// This fork updates by hand from its own builds: it never asks
+	// nya-owo/cloudy, whose updates would replace it. a.updates stays false,
+	// which hides 更新 in the settings and the channel question.
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		if isolatedProfile {

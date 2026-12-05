@@ -217,7 +217,7 @@ func updateError(err error) string {
 // autoCheckUpdates looks for updates soon after launch, and then once a day,
 // while the listener asked to be told of new versions.
 func (a *app) autoCheckUpdates() {
-	if !a.settings.UpdateChecks {
+	if !a.updates || !a.settings.UpdateChecks {
 		return
 	}
 	if last := time.Unix(a.settings.UpdateChecked, 0); time.Since(last) < 20*time.Hour {

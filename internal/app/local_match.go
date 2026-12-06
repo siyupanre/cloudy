@@ -53,7 +53,7 @@ func (a *app) noteLocalFiles() {
 		}
 		seen := map[string]bool{}
 		for _, name := range localArtistNames(artist) {
-			if key := localKey(tr.Name, name); key != "" && !seen[key] {
+			if key := localNameKey(tr.Name, name); key != "" && !seen[key] {
 				seen[key] = true
 				idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
 			}
@@ -112,11 +112,11 @@ func localMatchKey(t netease.Track) string {
 	if len(t.Artists) > 0 {
 		artist = t.Artists[0].Name
 	}
-	return localKey(t.Name, artist)
+	return localNameKey(t.Name, artist)
 }
 
-// localKey is localMatchKey of a title and an artist.
-func localKey(title, artist string) string {
+// localNameKey is localMatchKey of a title and an artist.
+func localNameKey(title, artist string) string {
 	title, artist = localFold(title), localFold(artist)
 	if title == "" || artist == "" || artist == localFold("未知歌手") {
 		return ""

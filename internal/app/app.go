@@ -493,6 +493,8 @@ func Run() error {
 		moveOldData()
 		copyFormerData()
 	}
+	// After the lock, and in the data directory where it stays.
+	startCrashLog()
 	mygo.App.SetLanguages(appLanguage)
 	// This fork updates by hand from its own builds: it never asks
 	// nya-owo/cloudy, whose updates would replace it. a.updates stays false,

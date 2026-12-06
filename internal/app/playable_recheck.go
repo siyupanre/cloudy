@@ -140,7 +140,7 @@ func (a *app) playGrey(tracks []netease.Track, i int, play func()) {
 		if !a.acceptPlay(req) {
 			return
 		}
-		if i < len(tracks) && tracks[i].Playable() {
+		if i < len(tracks) && a.playableHere(&tracks[i]) {
 			play()
 			return
 		}

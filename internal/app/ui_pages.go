@@ -508,7 +508,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				a.nowPlayingBars(c)
 				return
 			}
-			a.indexOrPlay(c, row, at+1, hovered && tr.Playable(), p.text, p.faint)
+			a.indexOrPlay(c, row, at+1, hovered && a.playableHere(tr), p.text, p.faint)
 		})
 		if covers {
 			grown := float32(1)
@@ -531,7 +531,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 				if tr.Explicit() {
 					explicitBadge(c, p.muted, p.bg, 13)
 				}
-				if !tr.Playable() {
+				if !a.playableHere(tr) {
 					ui.Text(c, "VIP").FontSize(9).FontWeight(800).TextColor(p.accent).Padding(0, 4).Radius(3).Border(1, p.accent.Alpha(0.6))
 				}
 				if batch {
@@ -652,7 +652,7 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			shift += 10 * (1 - shown)
 		}
 		row.Translate(0, shift)
-		if !tr.Playable() {
+		if !a.playableHere(tr) {
 			shown *= 0.42
 		}
 		if own != nil {
@@ -675,11 +675,11 @@ func (a *app) trackRowsGrouped(c *ui.Context, tracks []netease.Track, groups []a
 			switch {
 			case batch:
 				a.clickBatch(tracks, i, row.ClickModifiers())
-			case tr.Playable() && a.route.page == pageSearch:
+			case a.playableHere(tr) && a.route.page == pageSearch:
 				// A song searched for joins what plays, after the one
 				// playing, rather than the results replacing the queue.
 				a.pl.PlayNow(*tr)
-			case tr.Playable():
+			case a.playableHere(tr):
 				a.playPicked(a.queueShown(tracks, i))
 			default:
 				// Grey, as it came: it may play now, a membership renewed.

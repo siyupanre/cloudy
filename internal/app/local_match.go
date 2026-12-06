@@ -12,11 +12,14 @@ import (
 // localIndex is what the player looks a NetEase song up in, to play it from
 // a file the listener has rather than from the network (#84): the local
 // music folders' files that say which NetEase song they are, by its ID, and
-// with PreferLocal, every file of theirs that does not, by its title and
-// first artist. The downloads' own are a.dl.files.
+// every file of theirs that does not, by its title and first artist. By
+// name, a song NetEase won't play is always found (fork: a VIP song kept
+// from a month with VIP, converted from NCM, carries no ID); one it would
+// play only with PreferLocal. The downloads' own are a.dl.files.
 type localIndex struct {
 	ids    map[int64]string
 	byName map[string][]localCandidate
+	prefer bool // PreferLocal: by name for every song
 }
 
 // localCandidate is a file a song might be, and how long it plays.
@@ -34,36 +37,33 @@ const localMatchSlack = 2000
 // or the setting changed. On the main thread; the player reads it on its
 // own.
 func (a *app) noteLocalFiles() {
-	idx := &localIndex{ids: map[int64]string{}}
+	idx := &localIndex{ids: map[int64]string{}, byName: map[string][]localCandidate{}, prefer: a.settings.PreferLocal}
 	for _, it := range a.lib.items {
 		if id := it.Track.ID; id > 0 && idx.ids[id] == "" {
 			idx.ids[id] = it.Path
 		}
 	}
-	if a.settings.PreferLocal {
-		idx.byName = map[string][]localCandidate{}
-		add := func(tr netease.Track, path string) {
-			if tr.ID > 0 || path == "" {
-				return // a NetEase song's file is found by its ID
-			}
-			if key := localMatchKey(tr); key != "" {
-				idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
-			}
+	add := func(tr netease.Track, path string) {
+		if tr.ID > 0 || path == "" {
+			return // a NetEase song's file is found by its ID
 		}
-		for _, it := range a.lib.items {
-			add(it.Track, it.Path)
+		if key := localMatchKey(tr); key != "" {
+			idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
 		}
-		for _, it := range a.dl.items {
-			add(it.Track, it.Path)
-		}
+	}
+	for _, it := range a.lib.items {
+		add(it.Track, it.Path)
+	}
+	for _, it := range a.dl.items {
+		add(it.Track, it.Path)
 	}
 	a.localFiles.Store(idx)
 }
 
 // localFileFor is the file the song t plays from, or "" for the network: a
 // download of it, a file of the local music folders that says it is the
-// song, or, with PreferLocal, one by its title and first artist and as
-// long. It is safe on any goroutine.
+// song, or one by its title and first artist and as long, for a song
+// NetEase won't play, or any with PreferLocal. It is safe on any goroutine.
 func (a *app) localFileFor(t netease.Track) string {
 	if path := a.downloadedFile(t.ID); path != "" {
 		return path
@@ -75,7 +75,7 @@ func (a *app) localFileFor(t netease.Track) string {
 	if path := idx.ids[t.ID]; path != "" {
 		return path
 	}
-	if idx.byName == nil || t.Duration <= 0 {
+	if idx.byName == nil || t.Duration <= 0 || !idx.prefer && t.Playable() {
 		return ""
 	}
 	for _, c := range idx.byName[localMatchKey(t)] {
@@ -84,6 +84,16 @@ func (a *app) localFileFor(t netease.Track) string {
 		}
 	}
 	return ""
+}
+
+// playableHere reports whether tr plays here: NetEase lets the listener
+// play it, or they have its file (localFileFor). A song NetEase keeps from
+// them that they kept from a month with VIP is neither grey nor skipped.
+func (a *app) playableHere(tr *netease.Track) bool {
+	if tr.Playable() {
+		return true
+	}
+	return tr.ID > 0 && tr.ProgramID == 0 && a.localFileFor(*tr) != ""
 }
 
 // localMatchKey is a song's title and first artist, as a file's tags and

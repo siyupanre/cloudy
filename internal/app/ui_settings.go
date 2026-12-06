@@ -880,9 +880,25 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQuality(qualityLevels[i].level)
 			})
 		})
-		k.row("音量均衡", "按网易云测得的响度调整音量，让每首歌听起来一样响", func() {
-			k.toggle("normalize", "音量均衡", &s.Normalize, false, func() { a.pl.SetVolume(a.volume) })
+		k.row("音量均衡", "按测得的响度调整每首歌的音量。“全部均衡”照网易云的标准，大多数歌会被调小 4～6 dB；“只调大”只把偏小声的歌调大，响的歌保持原样", func() {
+			i := 0
+			if s.Normalize {
+				i = 2
+				if s.NormLift {
+					i = 1
+				}
+			}
+			if k.pickTips("normalize", &i, []string{
+				"不调整，每首歌按文件原本的音量播放",
+				"只把比一般歌曲小声的歌调大，调大时不会让声音失真；响的歌保持原样，整体不会变小",
+				"把每首歌都调到同一响度（网易云的标准）。大多数歌会被调小，整体听起来会轻一些",
+			}, "关闭", "只调大", "全部均衡") {
+				s.Normalize, s.NormLift = i > 0, i == 1
+				a.changed()
+				a.pl.SetVolume(a.volume)
+			}
 		})
+		a.trackGainRow(k)
 		// Smart, how far it goes is the row's value; otherwise what it is,
 		// its tooltip.
 		transitionRow, desc := k.row, "一首歌放完、接上下一首的方式，只对歌曲生效；开启后手动切歌也会短暂淡入淡出"

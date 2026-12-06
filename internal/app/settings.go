@@ -283,6 +283,12 @@ type settings struct {
 	// Normalize evens out the loudness of tracks, by what NetEase
 	// measured of each.
 	Normalize bool `json:"normalize"`
+	// NormLift makes Normalize only lift songs quieter than most are
+	// mastered, never taking loud ones down (player.NormalizeLift).
+	NormLift bool `json:"normLift,omitempty"`
+	// TrackGain is the listener's own gain for songs, in dB, by
+	// trackGainKey (track_gain.go).
+	TrackGain map[string]float64 `json:"trackGain,omitempty"`
 	// Crossfade fades each song out as it ends into the next fading in,
 	// over CrossfadeSec seconds (0 for 3).
 	Crossfade    bool `json:"crossfade,omitempty"`

@@ -532,6 +532,8 @@ func Run() error {
 		a.useMediaCover(false)
 		a.useOwnCovers()
 		a.pl.Normalize = func() bool { return a.settings.Normalize }
+		a.pl.NormalizeLift = func() bool { return a.settings.NormLift }
+		a.pl.TrackGain = a.trackGainOf
 		a.pl.Crossfade = a.togetherCrossfade
 		a.pl.Smart = a.togetherSmart
 		a.pl.BuildUp = func() bool { return a.settings.BuildUp }

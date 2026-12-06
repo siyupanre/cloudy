@@ -29,6 +29,61 @@ func TestLoudGain(t *testing.T) {
 	}
 }
 
+// Only lifting, a loud track is left as it is, a quiet one lifted toward
+// liftRef as far as its peak lets it, one not measured left alone.
+func TestLiftGain(t *testing.T) {
+	for _, c := range []struct {
+		l    loudness
+		want float64
+	}{
+		{loudness{Gain: -9, Peak: 1}, 1},                      // -9 LUFS: louder than liftRef
+		{loudness{Gain: -2, Peak: 0.5}, math.Pow(10, 6.0/20)}, // -16 LUFS: +6 dB, below what its peak lets
+		{loudness{Gain: -2, Peak: 0.8}, 1.25},                 // peak stops it at 1.25
+		{loudness{Gain: -5}, math.Pow(10, 3.0/20)},            // -13 LUFS, peak unknown
+		{loudness{Gain: unknownGain, Peak: 0.3}, 1},           // not measured
+		{loudness{Gain: -2, Peak: 1.2}, 1},                    // already past full scale: not taken down
+	} {
+		if g := liftGain(c.l); math.Abs(g-c.want) > 1e-9 {
+			t.Errorf("%+v: %v, want %v", c.l, g, c.want)
+		}
+	}
+}
+
+// The listener's own gain for a song adds to evening out, on or off, and
+// lifts it only as far as its peak stays below full scale.
+func TestOwnGain(t *testing.T) {
+	norm, lift, own := false, false, 0.0
+	p := &Player{volume: 1,
+		Normalize:     func() bool { return norm },
+		NormalizeLift: func() bool { return lift },
+		TrackGain:     func(netease.Track) float64 { return own },
+	}
+	p.track = &netease.Track{ID: 1}
+	p.loud, p.loudKnown = loudness{Gain: -2, Peak: 0.5}, true
+	near := func(what string, want float64) {
+		t.Helper()
+		if g := p.levelGain(); math.Abs(g-want) > 1e-9 {
+			t.Errorf("%s: %v, want %v", what, g, want)
+		}
+	}
+	near("all off", 1)
+	own = -6
+	near("own -6 dB", math.Pow(10, -6.0/20))
+	own = 3
+	near("own +3 dB", math.Pow(10, 3.0/20))
+	own = 12
+	near("own +12 dB, peak 0.5", 2)
+	norm, own = true, 0
+	near("normalized", loudGain(p.loud))
+	lift = true
+	up := math.Pow(10, 6.0/20) // -16 LUFS lifted to -10
+	near("only lifting", up)
+	own = -6
+	near("only lifting, own -6 dB", up*math.Pow(10, -6.0/20))
+	p.volume = 0.5
+	near("half volume", 0.25*up*math.Pow(10, -6.0/20))
+}
+
 // Gain 0 is what NetEase sends of a song it did not measure, peak or not:
 // it is not taken for a song measured at 0 dB.
 func TestStreamLoudnessUnknown(t *testing.T) {

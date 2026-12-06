@@ -37,6 +37,13 @@ type Player struct {
 	// Normalize reports whether to even out the loudness of tracks, as
 	// the settings say.
 	Normalize func() bool
+	// NormalizeLift, if set and true, makes evening out only lift the
+	// tracks quieter than most songs are mastered, never taking loud ones
+	// down: what normalizing at ReplayGain's level did to nearly all.
+	NormalizeLift func() bool
+	// TrackGain, if set, returns the listener's own gain for track t, in
+	// dB, 0 for none: on top of evening out, whether it is on or not.
+	TrackGain func(t netease.Track) float64
 	// Cache keeps the songs played, if set.
 	Cache *Cache
 	// Loud keeps how loud tracks were measured to be, if set.
@@ -818,20 +825,71 @@ func (p *Player) SetVolume(v float64) {
 	p.applyGain()
 }
 
-// applyGain sets the volume of what plays: the listener's, which the ear
-// hears in powers, and the track's gain, if normalizing.
+// applyGain sets the volume of what plays.
 func (p *Player) applyGain() {
+	p.fade.setGain(p.levelGain())
+}
+
+// levelGain is the volume of what plays: the listener's, which the ear
+// hears in powers, the track's gain, if normalizing, and the listener's own
+// gain for the track, which lifts it only as far as its peaks stay below
+// full scale, where they are known.
+func (p *Player) levelGain() float64 {
 	v := p.volume
 	if v >= FullVolume {
 		// Shown as 100%, it is: a gain of 1 exactly, which an output with
 		// the device to itself hands it sample for sample.
 		v = 1
 	}
-	g := v * v
+	g := 1.0
 	if p.Normalize != nil && p.Normalize() {
-		g *= p.gain
+		g = p.normNow()
 	}
-	p.fade.setGain(g)
+	if p.track != nil {
+		if db := p.ownGain(*p.track); db != 0 {
+			own := g * math.Pow(10, db/20)
+			if db > 0 && p.loud.Peak > 0 {
+				own = max(g, min(own, 1/p.loud.Peak))
+			}
+			g = own
+		}
+	}
+	return v * v * g
+}
+
+// normNow is the normalizing gain of the track playing, as evening out is
+// set now: switched between its two ways, it follows at once.
+func (p *Player) normNow() float64 {
+	if p.loudKnown {
+		return p.normGain(p.loud)
+	}
+	return p.normGain(loudness{Gain: unknownGain, Peak: p.loud.Peak})
+}
+
+// ownGain is the listener's own gain for t, in dB.
+func (p *Player) ownGain(t netease.Track) float64 {
+	if p.TrackGain == nil {
+		return 0
+	}
+	db := p.TrackGain(t)
+	if math.IsNaN(db) || math.IsInf(db, 0) {
+		return 0
+	}
+	return max(-24, min(db, 24))
+}
+
+// lifting reports whether evening out only lifts quiet tracks.
+func (p *Player) lifting() bool {
+	return p.NormalizeLift != nil && p.NormalizeLift()
+}
+
+// normGain is the normalizing gain of a track of loudness l: as loud as
+// others (loudGain), or, only lifting, lifted toward liftRef, never down.
+func (p *Player) normGain(l loudness) float64 {
+	if !p.lifting() {
+		return loudGain(l)
+	}
+	return liftGain(l)
 }
 
 // normPreamp lifts normalized tracks, which NetEase brings to the quiet
@@ -853,22 +911,24 @@ func (p *Player) startGain(gen int, t netease.Track, info *netease.Stream, s str
 		// Kept by the song's id too, for its file once downloaded.
 		p.Loud.put(idKey, l)
 		p.loud, p.loudKnown = l, true
-		return loudGain(l)
+		return p.normGain(l)
 	}
 	for _, k := range []string{fileKey, idKey} {
 		if l, ok := p.Loud.get(k); ok {
 			p.loud, p.loudKnown = l, true
-			return loudGain(l)
+			return p.normGain(l)
 		}
 	}
 	var peak float64
 	if info != nil {
 		peak = info.Peak
 	}
-	if p.Normalize != nil && p.Normalize() {
+	// Known so far, the peak keeps the listener's own gain from clipping.
+	p.loud.Peak = peak
+	if p.Normalize != nil && p.Normalize() || p.ownGain(t) > 0 {
 		p.measureLater(gen, s, t.Duration, fileKey, idKey)
 	}
-	return loudGain(loudness{Gain: unknownGain, Peak: peak})
+	return p.normGain(loudness{Gain: unknownGain, Peak: peak})
 }
 
 // measureLater measures how loud the track s plays is, on a goroutine,
@@ -910,11 +970,9 @@ func (p *Player) measureLater(gen int, s stream, durationMs int64, keys ...strin
 			if gen != p.gen {
 				return
 			}
-			p.gain = loudGain(l)
+			p.gain = p.normGain(l)
 			p.loud, p.loudKnown = l, true
-			if p.Normalize != nil && p.Normalize() {
-				p.fade.glideGain(p.volume*p.volume*p.gain, loudGlide)
-			}
+			p.fade.glideGain(p.levelGain(), loudGlide)
 		})
 	}()
 }
@@ -926,8 +984,10 @@ func (p *Player) TrackLoudness() (lufs, gainDB float64, ok bool) {
 	if p.track == nil || !p.loudKnown {
 		return 0, 0, false
 	}
-	if p.Normalize != nil && p.Normalize() && p.gain > 0 {
-		gainDB = 20 * math.Log10(p.gain)
+	if p.Normalize != nil && p.Normalize() {
+		if g := p.normNow(); g > 0 {
+			gainDB = 20 * math.Log10(g)
+		}
 	}
 	return loudRef - p.loud.Gain, gainDB, true
 }

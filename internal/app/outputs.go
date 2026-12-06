@@ -56,7 +56,7 @@ func (a *app) exclusiveRow(k *settingsKit) {
 			case f.Exclusive:
 				r.desc, r.keep = "独占 · "+formatLabel(f)+" · "+pathNote(f, signalPath{
 					trackRate: a.pl.SampleRate(), volume: a.volume, speed: a.pl.Speed(),
-					normalize: s.Normalize, effects: s.Effects.On,
+					normalize: s.Normalize, effects: s.Effects.On, own: a.ownGainPlaying(),
 				}), true
 			case f.Shared != nil:
 				r.desc, r.warn = sharedReason(f.Shared), true
@@ -73,6 +73,7 @@ type signalPath struct {
 	trackRate          int // 0 while none is loaded
 	volume, speed      float64
 	normalize, effects bool
+	own                bool // the song playing has its own gain (track_gain.go)
 }
 
 // pathNote says whether the device gets the track sample for sample, as
@@ -90,6 +91,9 @@ func pathNote(f audio.Format, p signalPath) string {
 	}
 	if p.normalize {
 		why = append(why, "音量均衡开着")
+	}
+	if p.own {
+		why = append(why, "这首歌单独调了音量")
 	}
 	if p.speed != 0 && p.speed != 1 {
 		why = append(why, "变速播放")

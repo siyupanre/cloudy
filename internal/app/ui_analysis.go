@@ -1265,6 +1265,11 @@ func (a *app) anSourceChips() (chips []string, more bool) {
 	} else {
 		more = true
 	}
+	if cur := pl.Current(); cur != nil {
+		if db := a.trackGainOf(*cur); db != 0 {
+			chips = append(chips, "单曲音量 "+trackGainLabel(db))
+		}
+	}
 	return chips, more
 }
 

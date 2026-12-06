@@ -64,6 +64,20 @@ func loudGain(l loudness) float64 {
 	return g
 }
 
+// liftRef is how loud evening out that only lifts brings quiet tracks:
+// about how loud most songs are mastered now, which it leaves as they are.
+const liftRef = -10.0
+
+// liftGain is the gain that lifts a track of loudness l toward liftRef,
+// as far as its peaks stay below full scale, and never takes it down.
+func liftGain(l loudness) float64 {
+	g := math.Pow(10, (l.Gain-loudRef+liftRef)/20)
+	if l.Peak > 0 {
+		g = min(g, 1/l.Peak)
+	}
+	return max(g, 1)
+}
+
 // Loudness keeps what was measured of how loud tracks are, in a small file,
 // for them to play evened out from their start the next time.
 type Loudness struct {

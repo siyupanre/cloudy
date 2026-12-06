@@ -31,6 +31,9 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	// can be acted on. A downloaded song is still one, with its file too.
 	if tr.LocalPath != "" && tr.ID <= 0 {
 		groups := a.downloadedSongActions(tr)
+		if gain, ok := a.trackGainAction(*tr); ok {
+			groups = append(groups, []menuAction{gain})
+		}
 		if next := a.nextActions(*tr); withNext && len(next) > 0 {
 			groups = append([][]menuAction{next}, groups...)
 		}
@@ -80,6 +83,9 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	files = append(files, a.ownLyricsActions(song)...)
 	if tr.Album.PicURL != "" {
 		files = append(files, a.coverAction(tr))
+	}
+	if gain, ok := a.trackGainAction(song); ok {
+		files = append(files, gain)
 	}
 	groups = append(groups, files)
 	// Its artists' and album's pages, those NetEase has.

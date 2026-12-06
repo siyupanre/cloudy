@@ -362,6 +362,8 @@ type app struct {
 	unlock       unlockState     // the overseas unlock's refresh (overseas.go)
 	exports      exportState     // 导出我的数据 (exports.go)
 	lmatch       localMatchState // 匹配本地音乐 (local_match_scan.go)
+	infoMatch    infoMatch       // 匹配歌曲信息 (local_info.go)
+	dupes        localDupes      // 查找重复歌曲 (local_dupes.go)
 	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
 	otherUsed    int64           // and the pictures' (art_disk.go)
 	updates      bool            // the update plugin is used (useUpdater)

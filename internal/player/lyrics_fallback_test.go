@@ -35,6 +35,9 @@ func TestCloudSongWithoutLyricsLooksElsewhere(t *testing.T) {
 	if !wantsFoundLyrics(cloud, nil) {
 		t.Error("cloud song not looked for")
 	}
+	if !wantsFoundLyrics(netease.Track{ID: -3, Name: "x", LocalPath: `D:\x.mp3`}, nil) {
+		t.Error("a file of the listener's own, with no lyrics, is not looked for")
+	}
 	if wantsFoundLyrics(netease.Track{ID: 9}, nil) {
 		t.Error("catalog song looked for")
 	}

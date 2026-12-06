@@ -36,10 +36,19 @@ type localMatchEntry struct {
 	// further songs the table gave the file, other versions of it.
 	By   string  `json:"by,omitempty"`
 	Also []int64 `json:"also,omitempty"`
+	// Song is what NetEase says of ID, for the file to show what its tags
+	// lack, as its cover (local_info.go).
+	Song *matchedInfo `json:"song,omitempty"`
 }
 
-// matchByTable is By of a match imported from a table.
-const matchByTable = "table"
+// By of a match the listener made: imported from a table, chosen by hand
+// (匹配歌曲信息), or taken back (还原歌曲信息, ID 0). Matching leaves them
+// alone.
+const (
+	matchByTable = "table"
+	matchByHand  = "hand"
+	matchUndone  = "undone"
+)
 
 type localMatchState struct {
 	loaded  bool
@@ -54,6 +63,9 @@ type localMatchState struct {
 	// imported how the last one went.
 	importing bool
 	imported  string
+	// filled says NetEase was asked what it says of the songs matched
+	// before that was kept (fillMatchInfo).
+	filled bool
 }
 
 // matchLocal is NetEase's matching, which tests swap.
@@ -79,6 +91,9 @@ func (a *app) loadLocalMatches() {
 		if b, err := os.ReadFile(path); err == nil {
 			json.Unmarshal(b, &a.lmatch.found)
 		}
+	}
+	if a.lmatch.found == nil {
+		a.lmatch.found = map[string]localMatchEntry{} // the file said null
 	}
 }
 
@@ -129,8 +144,8 @@ func (a *app) startLocalMatch(again bool) {
 			continue // its tags say its song
 		}
 		e, ok := a.lmatch.found[it.Path]
-		if ok && e.By == matchByTable {
-			continue // the listener said which song it is
+		if ok && e.By != "" {
+			continue // the listener said which song it is, or that it is none
 		}
 		if ok && !again && (e.Size == 0 || it.Size == 0 || e.Size == it.Size) {
 			continue
@@ -151,20 +166,24 @@ func (a *app) startLocalMatch(again bool) {
 			if ctx.Err() != nil {
 				break
 			}
-			id, asked := matchOneLocal(ctx, it)
+			song, asked := matchOneLocal(ctx, it)
 			a.post(func() {
 				a.lmatch.done = i + 1
 				if !asked || gen != a.accountGen {
 					return // the network failed: tried again next time
 				}
-				if a.lmatch.found[it.Path].By == matchByTable {
-					return // imported while it was asked
+				if a.lmatch.found[it.Path].By != "" {
+					return // the listener said, while it was asked
 				}
-				a.lmatch.found[it.Path] = localMatchEntry{ID: id, Size: it.Size, At: time.Now().Unix()}
-				if id > 0 {
+				e := localMatchEntry{Size: it.Size, At: time.Now().Unix()}
+				if song != nil {
+					e.ID, e.Song = song.ID, infoOf(*song)
+				}
+				a.lmatch.found[it.Path] = e
+				if e.ID > 0 {
 					a.lmatch.hits++
 					if a.lmatch.hits%20 == 0 {
-						a.noteLocalFiles() // the list catches up as it goes
+						a.refreshLocalTracks() // the list catches up as it goes
 					}
 				}
 			})
@@ -178,7 +197,7 @@ func (a *app) startLocalMatch(again bool) {
 			cancel()
 			a.lmatch.running, a.lmatch.cancel = false, nil
 			a.saveLocalMatches()
-			a.noteLocalFiles()
+			a.refreshLocalTracks()
 			a.lmatch.last = fmt.Sprintf("匹配到 %d 首", a.lmatch.hits)
 			if stopped {
 				a.lmatch.last = fmt.Sprintf("已停止，匹配到 %d 首", a.lmatch.hits)
@@ -197,7 +216,7 @@ func (a *app) stopLocalMatch() {
 
 // matchOneLocal asks NetEase which song it is. asked is false when NetEase
 // could not be asked: then nothing is learnt.
-func matchOneLocal(ctx context.Context, it download.Item) (id int64, asked bool) {
+func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, asked bool) {
 	tr := it.Track
 	names := make([]string, 0, len(tr.Artists))
 	for _, ar := range tr.Artists {
@@ -214,12 +233,12 @@ func matchOneLocal(ctx context.Context, it download.Item) (id int64, asked bool)
 	cand, err := matchLocal(ctx, tr.Name, tr.Album.Name, strings.Join(names, "/"), float64(tr.Duration)/1000, sum)
 	if err != nil {
 		netease.DiagNote("MATCH %s: %v", filepath.Base(it.Path), err)
-		return 0, false
+		return nil, false
 	}
-	if cand == nil || !localMatchAgrees(tr, *cand) {
-		return 0, true
+	if cand == nil || cand.ID <= 0 || !localMatchAgrees(tr, *cand) {
+		return nil, true
 	}
-	return cand.ID, true
+	return cand, true
 }
 
 // localMatchAgrees is whether NetEase's song is the file's: as long, to 3

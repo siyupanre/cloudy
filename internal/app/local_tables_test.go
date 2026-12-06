@@ -68,9 +68,16 @@ func TestMatchTable(t *testing.T) {
 	if got := a.localFileFor(song(5, 200000)); got != tagged {
 		t.Errorf("the tagged file's own song: %q", got)
 	}
-	rows = a.localSongRows()
-	if rows[1].ID != 77 || rows[1].How != howTable {
-		t.Errorf("after the table: %+v", rows[1])
+	for _, r := range a.localSongRows() {
+		if r.Path == untagged && (r.ID != 77 || r.How != howTable) {
+			t.Errorf("after the table: %+v", r)
+		}
+	}
+	// Listed, it is the song it was matched to, by the file's own title.
+	for _, tr := range a.lib.tracks {
+		if tr.LocalPath == untagged && (tr.ID != 77 || tr.Name != "歌") {
+			t.Errorf("listed as %d %q", tr.ID, tr.Name)
+		}
 	}
 	// 匹配本地音乐 leaves what a table said alone.
 	if e := a.lmatch.found[untagged]; e.By != matchByTable || len(e.Also) != 1 || e.Also[0] != 78 {

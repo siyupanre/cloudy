@@ -56,6 +56,8 @@ func (a *app) localSongRows() []export.LocalSong {
 			r.ID, r.How = it.Track.ID, howTags
 		case matched && e.By == matchByTable:
 			r.ID, r.How = e.ID, howTable
+		case matched && e.By == matchByHand:
+			r.ID, r.How = e.ID, "手动匹配"
 		case matched:
 			r.ID, r.How = e.ID, howMatched
 		default:
@@ -303,7 +305,7 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 		case !fresh[it.Path]:
 			// The table says it anew: what an earlier one said goes.
 			fresh[it.Path] = true
-			e = localMatchEntry{ID: r.ID, Size: it.Size, At: now, By: matchByTable}
+			e = localMatchEntry{ID: r.ID, Size: it.Size, At: now, By: matchByTable, Song: infoOf(song)}
 		case e.ID != r.ID && !containsID(e.Also, r.ID):
 			e.Also = append(e.Also, r.ID)
 		}
@@ -316,7 +318,7 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 	}
 	if taken > 0 {
 		a.saveLocalMatches()
-		a.noteLocalFiles()
+		a.refreshLocalTracks()
 	}
 	return taken
 }
@@ -343,7 +345,7 @@ func (a *app) clearTableMatches() {
 	a.lmatch.imported = ""
 	if n > 0 {
 		a.saveLocalMatches()
-		a.noteLocalFiles()
+		a.refreshLocalTracks()
 	}
 	a.say("match-table", fmt.Sprintf("已清除 %d 个文件的导入匹配", n))
 }

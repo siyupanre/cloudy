@@ -366,6 +366,9 @@ type settings struct {
 	// LocalFolders are the folders of the listener's own music, which the
 	// 本地音乐 page lists and watches.
 	LocalFolders []string `json:"localFolders,omitempty"`
+	// LocalPinned are the files of the local music listed first, the last
+	// pinned first (local_info.go).
+	LocalPinned []string `json:"localPinned,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 	// RecognizeMic has songs recognized (听歌识曲) from the microphone rather

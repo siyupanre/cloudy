@@ -104,6 +104,7 @@ func (a *app) localHeader(c *ui.Context) {
 				}},
 				{label: "匹配本地音乐", icon: iconSearch, do: func() { a.startLocalMatch(false) }},
 				{label: "导入匹配表…", icon: iconPlus, do: a.importMatchTable},
+				{label: "查找重复歌曲", icon: iconCopy, do: a.openDupes},
 			}}
 		},
 	})

@@ -266,10 +266,15 @@ func wantsMoreWords(t netease.Track, lines []lyrics.Line) bool {
 }
 
 // wantsFoundLyrics reports whether t, a song of the listener's cloud drive
-// with no lyrics on NetEase, neither in the catalog nor in the drive, is
-// worth looking for elsewhere by its name, artists and length.
+// with no lyrics on NetEase, neither in the catalog nor in the drive, or a
+// file of their own with none, not on NetEase, beside it or in it, is worth
+// looking for elsewhere by its name, artists and length (fork: a file from
+// another app showed as 纯音乐).
 func wantsFoundLyrics(t netease.Track, lines []lyrics.Line) bool {
-	return MoreWords != nil && t.ID > 0 && t.ProgramID == 0 && len(lines) == 0 && t.Privilege != nil && t.Privilege.Cs
+	if MoreWords == nil || t.ProgramID != 0 || len(lines) > 0 {
+		return false
+	}
+	return t.ID > 0 && t.Privilege != nil && t.Privilege.Cs || t.LocalPath != ""
 }
 
 func anyTimed(lines []lyrics.Line) bool {

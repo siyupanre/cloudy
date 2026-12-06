@@ -76,16 +76,16 @@ func (a *app) loadLibrary(scan bool) {
 // setLibrary shows items, sorted as the downloads are: newest first.
 func (a *app) setLibrary(items []download.Item) {
 	sortDownloads(items)
+	a.pinFirst(items) // fork: pinned first (local_info.go)
 	a.applyOwnCovers(items)
 	a.lib.items = items
 	tracks := make([]netease.Track, 0, len(items))
 	for _, it := range items {
-		tr := it.Track
-		tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""
-		tracks = append(tracks, tr)
+		tracks = append(tracks, a.libTrack(it)) // fork: as matched
 	}
 	a.lib.tracks = tracks
 	a.noteLocalFiles()
+	a.fillMatchInfo()
 }
 
 // scanLibraryLater reads the folders away from the window.

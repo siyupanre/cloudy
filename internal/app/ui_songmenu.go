@@ -31,6 +31,9 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	// can be acted on. A downloaded song is still one, with its file too.
 	if tr.LocalPath != "" && tr.ID <= 0 {
 		groups := a.downloadedSongActions(tr)
+		if lib := a.libFileActions(*tr); withNext && len(lib) > 0 {
+			groups = append(groups, lib) // the bar's menu has no room
+		}
 		if next := a.nextActions(*tr); withNext && len(next) > 0 {
 			groups = append([][]menuAction{next}, groups...)
 		}
@@ -71,10 +74,14 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	// 查看评论 beside the first (#245).
 	groups[0] = a.withComments(groups[0], song)
 	if tr.LocalPath != "" {
-		groups = append(groups, []menuAction{
+		var lib []menuAction
+		if withNext {
+			lib = a.libFileActions(song) // the bar's menu has no room
+		}
+		groups = append(groups, append([]menuAction{
 			{label: "在文件夹中显示", icon: iconFolder, do: func() { mygo.Shell.ShowItemInFolder(song.LocalPath) }},
 			{label: "复制文件路径", icon: iconCopy, do: func() { copyText(song.LocalPath) }},
-		})
+		}, lib...))
 	}
 	files := []menuAction{save, {label: "下载歌词", icon: iconLyrics, do: func() { a.openLyricDownload(song) }}}
 	files = append(files, a.ownLyricsActions(song)...)

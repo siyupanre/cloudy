@@ -74,7 +74,8 @@ func trackGainLabel(db float64) string {
 	return fmt.Sprintf("%+g dB", db)
 }
 
-// trackGainAction is 单曲音量 of t's menu, its gains in a menu of their own.
+// trackGainAction is 单曲音量 of the menu of t playing, under 音质, its gains
+// in a menu of their own.
 func (a *app) trackGainAction(t netease.Track) (menuAction, bool) {
 	if trackGainKey(t) == "" {
 		return menuAction{}, false
@@ -111,7 +112,8 @@ func (a *app) trackGainRow(k *settingsKit) {
 	if n == 0 {
 		return
 	}
-	k.stateRow("单曲音量", fmt.Sprintf("已单独调整 %d 首歌", n), func() {
+	desc := "在播放栏或播放页的“…”→“音质”→“单曲音量”里单独调整过的歌，下次播放也按调整后的音量"
+	k.rowOf(settingRow{label: "单曲音量", desc: fmt.Sprintf("已单独调整 %d 首歌", n), keep: true, tip: desc}, func() {
 		k.confirm("track-gain-clear", "全部恢复", false, func() {
 			a.settings.TrackGain = nil
 			a.changed()

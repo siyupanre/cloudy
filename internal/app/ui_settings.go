@@ -880,7 +880,7 @@ func (a *app) settingsPlaybackPage(k *settingsKit) {
 				a.setQuality(qualityLevels[i].level)
 			})
 		})
-		k.row("音量均衡", "按测得的响度调整每首歌的音量。“全部均衡”照网易云的标准，大多数歌会被调小 4～6 dB；“只调大”只把偏小声的歌调大，响的歌保持原样", func() {
+		k.row("音量均衡", "按测得的响度调整每首歌的音量。“全部均衡”照网易云的标准，大多数歌会被调小 4～6 dB；“只调大”只把偏小声的歌调大，响的歌保持原样。某一首要单独调大调小，在播放时的“…”→“音质”→“单曲音量”里调", func() {
 			i := 0
 			if s.Normalize {
 				i = 2

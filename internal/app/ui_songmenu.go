@@ -31,9 +31,6 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	// can be acted on. A downloaded song is still one, with its file too.
 	if tr.LocalPath != "" && tr.ID <= 0 {
 		groups := a.downloadedSongActions(tr)
-		if gain, ok := a.trackGainAction(*tr); ok {
-			groups = append(groups, []menuAction{gain})
-		}
 		if next := a.nextActions(*tr); withNext && len(next) > 0 {
 			groups = append([][]menuAction{next}, groups...)
 		}
@@ -83,9 +80,6 @@ func (a *app) songActionsNext(tr *netease.Track, pid int64, withNext bool) [][]m
 	files = append(files, a.ownLyricsActions(song)...)
 	if tr.Album.PicURL != "" {
 		files = append(files, a.coverAction(tr))
-	}
-	if gain, ok := a.trackGainAction(song); ok {
-		files = append(files, gain)
 	}
 	groups = append(groups, files)
 	// Its artists' and album's pages, those NetEase has.
@@ -277,7 +271,18 @@ func (a *app) qualityAction(tr *netease.Track) menuAction {
 		}
 		levels = append(levels, menuAction{label: q.label, checked: on, tag: tag, locked: locked, do: func() { a.setQuality(q.level) }})
 	}
-	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: [][]menuAction{levels}}
+	sub := [][]menuAction{levels}
+	// The song's own volume, under its sound: the menu has no room for a
+	// row more (TestMenuClosesOnPressOutside).
+	if tr != nil {
+		if gain, ok := a.trackGainAction(*tr); ok {
+			sub = append(sub, []menuAction{gain})
+			if db := a.trackGainOf(*tr); db != 0 {
+				note += " · " + trackGainLabel(db)
+			}
+		}
+	}
+	return menuAction{label: "音质", icon: iconHeadset, note: note, sub: sub}
 }
 
 // qualityShort is a level's label without what is in brackets: 极高 for

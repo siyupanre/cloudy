@@ -40,6 +40,10 @@ func TestTrackGain(t *testing.T) {
 	if checked != 1 {
 		t.Errorf("%d checked", checked)
 	}
+	// It is under 音质, of the song playing: the song menu has no room.
+	if q := a.qualityAction(&song); len(q.sub) != 2 || !strings.HasPrefix(q.sub[1][0].label, "单曲音量") || !strings.HasSuffix(q.note, "+6 dB") {
+		t.Errorf("音质: %q, %+v", q.note, q.sub)
+	}
 	a.setTrackGain(song, 0)
 	if _, kept := a.settings.TrackGain["7"]; kept || len(a.settings.TrackGain) != 1 {
 		t.Errorf("after 原样: %v", a.settings.TrackGain)

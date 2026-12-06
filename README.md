@@ -207,6 +207,11 @@ go test -timeout 45m ./...  # 运行测试（internal/app 超过默认的 10 分
 go run ./scripts/testshard       # 只跑 internal/app，分 8 个进程同时跑
 ```
 
+## 支持 Cloudy
+
+- [爱发电](https://ifdian.net/a/nya12138)
+- [微信、支付宝](docs/sponsor.md)
+
 ## 贡献者
 
 <a href="https://github.com/nya-owo/cloudy/graphs/contributors">

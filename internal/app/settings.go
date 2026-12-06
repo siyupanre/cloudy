@@ -287,6 +287,16 @@ type settings struct {
 	// over CrossfadeSec seconds (0 for 3).
 	Crossfade    bool `json:"crossfade,omitempty"`
 	CrossfadeSec int  `json:"crossfadeSec,omitempty"`
+	// SmartTransition goes from song to song by how each ends and begins,
+	// in place of Crossfade.
+	SmartTransition bool `json:"smartTransition,omitempty"`
+	// BuildUp builds a smart transition up to its drum swap, where the
+	// stems are there (performance mode).
+	BuildUp bool `json:"buildUp,omitempty"`
+	// AutomixUse puts the full-tier models to use in smart transitions,
+	// once downloaded: off until the listener turns it on, for the
+	// memory they take.
+	AutomixUse bool `json:"automixUse,omitempty"`
 	// ClickAdds plays a song clicked in a list after the one playing, the
 	// queue left as it was, instead of the list becoming the queue. Search
 	// always adds, whatever this says.

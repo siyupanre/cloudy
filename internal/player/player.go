@@ -67,6 +67,7 @@ type Player struct {
 	Leaving func()
 
 	stretcher *stretch                // between the stream and what plays, for a speed
+	layer     *stemLayer              // under the stretch, a join's stems
 	curSpeed  float64                 // the speed the track playing plays at
 	heardGen  int                     // the load whose listening was told, so it is told once
 	fx        atomic.Pointer[Effects] // the effects, which every track's sound goes through
@@ -122,11 +123,39 @@ type Player struct {
 	// ends: 0 for not at all.
 	Crossfade func() time.Duration
 
+	// Smart, if set, reports whether songs go into each other by how they
+	// end and begin (transition.go), rather than as Crossfade says.
+	Smart func() bool
+
+	// Beats, if set, hears where the beats and the bar lines of a song's
+	// end and the next one's start fall, for smart transitions to join
+	// on, in place of the estimate (automix.Analyzer).
+	Beats BeatFinder
+
+	// Stems, if set, parts a song's end and the next one's start into
+	// their drums, bass and vocals, for smart transitions to hand over
+	// voice by voice (automix.Analyzer).
+	Stems StemFinder
+
+	// BuildUp, if set, reports whether joins handed over voice by voice
+	// build up to the drums' swap (performance mode, #396).
+	BuildUp func() bool
+
+	ending  *ending       // how the track playing ends, measured or on its way
+	endWait int           // the load whose end is looked at again in a moment (due)
+	startAt time.Duration // where in the next track loaded to start
+	roundAt time.Time     // when the track last went round without its silence
+
 	pre        *preload      // the next track, loading as this one nears its end
 	watchDone  chan struct{} // closed to stop watching the track's end
 	endFade    int           // the load whose end fades, once
+	lastJoin   string        // how the last smart join was planned, for app_state
 	again      int           // one past the load to play once more as it ends (SetAgain), 0 for none
 	fadeInNext time.Duration // how long the next track loaded fades in
+	crossNext  *crossing     // the next track comes in under the one before
+	crossing   *crossing     // the track loading comes in under the one before
+	deck       *deck         // the last of the sound of the track playing
+	armed      *armed        // the end of the track playing, set to fade out
 	tail       *tail         // the track before, fading out under this one
 
 	lyrics       []lyrics.Line
@@ -737,6 +766,9 @@ func (p *Player) Seek(t time.Duration) {
 		p.pending = t
 		return
 	}
+	// Moved, it plays on as it is: an end set to fade out, or a beginning
+	// fading in, was of where it was.
+	p.disarm()
 	// Back from where this track was fading out at its end: it plays on.
 	if p.endFade == p.gen {
 		p.endFade, p.fadeInNext = 0, 0
@@ -941,6 +973,10 @@ func (p *Player) stop() {
 		p.measureStop()
 		p.measureStop = nil
 	}
+	if p.ending != nil {
+		p.ending.stop()
+		p.ending = nil
+	}
 	if p.waveStop != nil {
 		// Half measured, it is measured again if asked for again.
 		p.waveStop()
@@ -974,7 +1010,7 @@ func (p *Player) stop() {
 			out.Close()
 		})
 	}
-	p.out, p.stream, p.info, p.stretcher, p.curSpeed = nil, nil, nil, nil, 1
+	p.out, p.stream, p.info, p.stretcher, p.layer, p.curSpeed = nil, nil, nil, nil, nil, 1
 	p.loading = false
 	p.seeking = false
 	p.fade.attach(nil, 1)
@@ -999,10 +1035,25 @@ func (p *Player) loadAttempt(at, skipped int, play bool, from time.Duration, dir
 	}
 	level := p.level()
 	pre := p.takePreload(at, level, from, retries)
-	crossIn := p.fadeInNext
-	p.fadeInNext = 0
+	crossIn, overlaps := p.fadeInNext, p.crossNext
+	p.fadeInNext, p.crossNext = 0, nil
+	if pre != nil && from == 0 {
+		from = p.startAt
+	}
+	p.startAt = 0
+	// Moved on by hand from a song playing, songs set to go into each
+	// other: it fades out under the next, briefly, rather than stop.
+	var leaving *tail
+	if crossIn == 0 && overlaps == nil && p.skipFades(at) {
+		leaving = p.leave()
+		crossIn = skipFade
+	}
 	p.stop()
+	if leaving != nil {
+		p.fadeAway(leaving, skipFade)
+	}
 	p.retries = retries
+	p.crossing = overlaps
 	gen := p.gen
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	if pre != nil {
@@ -1140,19 +1191,32 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 	checked := &checkedStream{stream: s}
 	p.stream, p.info = checked, info
 	p.gain = p.startGain(gen, t, info, s)
-	p.stretcher = newStretch(checked, p.speedOf(&t))
+	p.layer = newStemLayer(checked)
+	p.stretcher = newStretch(p.layer, p.speedOf(&t))
 	p.curSpeed = p.stretcher.speed
 	shaped := newShaper(p.stretcher, &p.fx, &p.fxGlide)
+	dk := newDeck(shaped)
 	// An output that has its device to itself plays at the track's rate,
 	// opening again where it changes: one crossfading from another opens
 	// again too, its overlap dipping for a moment, rather than play a
 	// track of a higher rate below it. A shared output ignores it.
 	audio.SetRate(shaped.SampleRate())
-	p.out = audio.NewPlayer(shaped)
-	// From its middle, as a session picked up again, it fades in, as it
-	// does fading into another.
+	dk.st = p.stretcher
+	p.deck, p.armed = dk, nil
+	p.out = audio.NewPlayer(dk)
+	// Coming in under the one before, its deck brings it in on the frame
+	// planned; from its middle, as a session picked up again, it fades
+	// in, as it does with no song to come in under.
+	cw := p.crossing
+	p.crossing = nil
+	if crossIn <= 0 {
+		cw = nil
+	}
+	if cw != nil && cw.stems != nil {
+		p.layer.use(cw.stems)
+	}
 	level := 1.0
-	if p.pending > 0 || crossIn > 0 {
+	if (p.pending > 0 || crossIn > 0) && cw == nil {
 		level = 0
 	}
 	if crossIn <= 0 {
@@ -1167,13 +1231,22 @@ func (p *Player) opened(gen int, t netease.Track, info *netease.Stream, s stream
 			}
 		})
 	})
+	var start time.Duration
 	if p.pending > 0 {
-		p.out.Seek(p.heard(p.pending))
+		start = p.heard(p.pending)
+		p.out.Seek(start)
 		p.pending = 0
 	}
+	if cw != nil {
+		dk.comeIn(dk.frame(start), dk.frames(crossIn), cw.join)
+	}
 	if p.playing {
-		p.out.Play()
-		p.fade.fade(1, crossIn, nil)
+		if cw != nil {
+			p.out.PlayWith(cw.with, cw.frame)
+		} else {
+			p.out.Play()
+			p.fade.fade(1, crossIn, nil)
+		}
 	}
 	p.watchDone = make(chan struct{})
 	p.watchEnd(gen, p.out, time.Duration(float64(t.Length())/p.curSpeed), p.watchDone)

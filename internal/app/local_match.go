@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"netease-music-mygo/internal/netease"
 )
@@ -52,10 +53,12 @@ func (a *app) noteLocalFiles() {
 			artist = tr.Artists[0].Name
 		}
 		seen := map[string]bool{}
-		for _, name := range localArtistNames(artist) {
-			if key := localNameKey(tr.Name, name); key != "" && !seen[key] {
-				seen[key] = true
-				idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
+		for _, title := range localTitles(tr.Name) {
+			for _, name := range localArtistNames(artist) {
+				if key := localNameKey(title, name); key != "" && !seen[key] {
+					seen[key] = true
+					idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
+				}
 			}
 		}
 	}
@@ -64,6 +67,15 @@ func (a *app) noteLocalFiles() {
 	}
 	for _, it := range a.dl.items {
 		add(it.Track, it.Path)
+	}
+	// What 匹配本地音乐 found the files without an ID to be.
+	for _, it := range a.lib.items {
+		if it.Track.ID > 0 {
+			continue
+		}
+		if id := a.localMatchFor(it.Path, it.Size); id > 0 && idx.ids[id] == "" {
+			idx.ids[id] = it.Path
+		}
 	}
 	a.localFiles.Store(idx)
 }
@@ -86,12 +98,39 @@ func (a *app) localFileFor(t netease.Track) string {
 	if idx.byName == nil || t.Duration <= 0 || !idx.prefer && t.Playable() {
 		return ""
 	}
-	for _, c := range idx.byName[localMatchKey(t)] {
-		if c.duration > 0 && max(c.duration-t.Duration, t.Duration-c.duration) <= localMatchSlack {
-			return c.path
+	artist := ""
+	if len(t.Artists) > 0 {
+		artist = t.Artists[0].Name
+	}
+	for _, title := range localTitles(t.Name) {
+		for _, c := range idx.byName[localNameKey(title, artist)] {
+			if c.duration > 0 && max(c.duration-t.Duration, t.Duration-c.duration) <= localMatchSlack {
+				return c.path
+			}
 		}
 	}
 	return ""
+}
+
+// localTitles are the titles a song may be found under: as written, and
+// without what a bracket at its end adds, a translation or a version, as a
+// file named 「サマータイムラブ (夏日之恋)」 is NetEase's 「サマータイムラブ」.
+func localTitles(title string) []string {
+	titles := []string{title}
+	t := strings.TrimSpace(title)
+	for range 2 {
+		last, size := utf8.DecodeLastRuneInString(t)
+		if !strings.ContainsRune(")）]】", last) {
+			break // no bracket at the end
+		}
+		open := strings.LastIndexAny(t[:len(t)-size], "(（[【")
+		if open <= 0 {
+			break // the whole title is in brackets: keep it
+		}
+		t = strings.TrimSpace(t[:open])
+		titles = append(titles, t)
+	}
+	return titles
 }
 
 // playableHere reports whether tr plays here: NetEase lets the listener
@@ -147,12 +186,12 @@ func localArtistNames(tag string) []string {
 func localFold(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		switch {
-		case r == '　':
-			continue
-		case r >= '！' && r <= '～':
+		if r >= '！' && r <= '～' {
 			r -= 0xfee0 // full-width to half
-		case unicode.IsSpace(r):
+		}
+		// Spaces and punctuation are written anyhow: 「Shiggy Jr」 is
+		// NetEase's 「Shiggy Jr.」, a file name having lost the stop.
+		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
 			continue
 		}
 		b.WriteRune(unicode.ToLower(r))

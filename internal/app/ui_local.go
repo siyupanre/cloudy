@@ -83,6 +83,9 @@ func (a *app) localHeader(c *ui.Context) {
 	if scanning, _, _ := a.scanningLibrary(); scanning {
 		meta += " · " + a.libraryScanText(c)
 	}
+	if a.lmatch.running {
+		meta += fmt.Sprintf(" · 匹配中 %d/%d", a.lmatch.done, a.lmatch.all)
+	}
 	covers := listCovers(tracks)
 	cover := ""
 	if len(covers) > 0 {
@@ -99,6 +102,7 @@ func (a *app) localHeader(c *ui.Context) {
 					a.scanLibraryLater()
 					a.toast = "正在重新读取本地音乐"
 				}},
+				{label: "匹配本地音乐", icon: iconSearch, do: func() { a.startLocalMatch(false) }},
 			}}
 		},
 	})

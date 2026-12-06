@@ -1,0 +1,239 @@
+package app
+
+import (
+	"context"
+	"crypto/md5"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+
+	"netease-music-mygo/internal/download"
+	"netease-music-mygo/internal/netease"
+)
+
+// 匹配本地音乐, as NetEase's client has it: the files of the local music that
+// say no NetEase song (no tags, or converted from NCM) are each sent once to
+// NetEase's matching, and the song it finds, checked against the file, is
+// kept. The file then plays for that song by its ID, however its name is
+// written (localFileFor).
+
+// localMatchEntry is what matching found a file to be. ID 0 is a file
+// NetEase found nothing for, or nothing the file agrees with.
+type localMatchEntry struct {
+	ID   int64 `json:"id"`
+	Size int64 `json:"size,omitempty"` // the file's then: one changed since is matched again
+	At   int64 `json:"at,omitempty"`
+}
+
+type localMatchState struct {
+	loaded  bool
+	found   map[string]localMatchEntry // by the file's path
+	running bool
+	done    int
+	all     int
+	hits    int
+	cancel  context.CancelFunc
+	last    string // how the last run ended, for the listener
+}
+
+// matchLocal is NetEase's matching, which tests swap.
+var matchLocal = netease.MatchLocal
+
+func localMatchFile() string {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "local-matches.json")
+}
+
+func (a *app) loadLocalMatches() {
+	if a.lmatch.loaded {
+		return
+	}
+	a.lmatch.loaded = true
+	a.lmatch.found = map[string]localMatchEntry{}
+	if path := localMatchFile(); path != "" {
+		if b, err := os.ReadFile(path); err == nil {
+			json.Unmarshal(b, &a.lmatch.found)
+		}
+	}
+}
+
+func (a *app) saveLocalMatches() {
+	path := localMatchFile()
+	if path == "" {
+		return
+	}
+	if b, err := json.Marshal(a.lmatch.found); err == nil {
+		writeFileAtomic(path, b, 0o644)
+	}
+}
+
+// localMatchFor is the NetEase song matching found the file at path, of
+// size bytes, to be; 0 for none.
+func (a *app) localMatchFor(path string, size int64) int64 {
+	a.loadLocalMatches()
+	e, ok := a.lmatch.found[path]
+	if !ok || e.ID <= 0 || size > 0 && e.Size > 0 && e.Size != size {
+		return 0
+	}
+	return e.ID
+}
+
+// startLocalMatch matches the files of the local music that say no song:
+// the ones not tried before, or with again, all of them.
+func (a *app) startLocalMatch(again bool) {
+	if a.lmatch.running {
+		return
+	}
+	if a.profile == nil {
+		a.say("local-match", "先登录网易云账号，再匹配本地音乐")
+		return
+	}
+	a.loadLocalMatches()
+	var todo []download.Item
+	for _, it := range a.lib.items {
+		if it.Track.ID > 0 || it.Path == "" {
+			continue // its tags say its song
+		}
+		if e, ok := a.lmatch.found[it.Path]; ok && !again && (e.Size == 0 || it.Size == 0 || e.Size == it.Size) {
+			continue
+		}
+		todo = append(todo, it)
+	}
+	if len(todo) == 0 {
+		a.lmatch.last = "没有要匹配的文件"
+		a.say("local-match", "本地音乐里没有要匹配的文件")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.lmatch.running, a.lmatch.cancel = true, cancel
+	a.lmatch.done, a.lmatch.all, a.lmatch.hits = 0, len(todo), 0
+	gen := a.accountGen
+	go func() {
+		for i, it := range todo {
+			if ctx.Err() != nil {
+				break
+			}
+			id, asked := matchOneLocal(ctx, it)
+			a.post(func() {
+				a.lmatch.done = i + 1
+				if !asked || gen != a.accountGen {
+					return // the network failed: tried again next time
+				}
+				a.lmatch.found[it.Path] = localMatchEntry{ID: id, Size: it.Size, At: time.Now().Unix()}
+				if id > 0 {
+					a.lmatch.hits++
+					if a.lmatch.hits%20 == 0 {
+						a.noteLocalFiles() // the list catches up as it goes
+					}
+				}
+			})
+			select {
+			case <-ctx.Done():
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		a.post(func() {
+			stopped := ctx.Err() != nil
+			cancel()
+			a.lmatch.running, a.lmatch.cancel = false, nil
+			a.saveLocalMatches()
+			a.noteLocalFiles()
+			a.lmatch.last = fmt.Sprintf("匹配到 %d 首", a.lmatch.hits)
+			if stopped {
+				a.lmatch.last = fmt.Sprintf("已停止，匹配到 %d 首", a.lmatch.hits)
+			}
+			a.say("local-match", fmt.Sprintf("本地音乐匹配完成：%d 个文件中匹配到 %d 首", a.lmatch.done, a.lmatch.hits))
+			a.redraw()
+		})
+	}()
+}
+
+func (a *app) stopLocalMatch() {
+	if a.lmatch.cancel != nil {
+		a.lmatch.cancel()
+	}
+}
+
+// matchOneLocal asks NetEase which song it is. asked is false when NetEase
+// could not be asked: then nothing is learnt.
+func matchOneLocal(ctx context.Context, it download.Item) (id int64, asked bool) {
+	tr := it.Track
+	names := make([]string, 0, len(tr.Artists))
+	for _, ar := range tr.Artists {
+		names = append(names, ar.Name)
+	}
+	sum := ""
+	if f, err := os.Open(it.Path); err == nil {
+		h := md5.New()
+		if _, err := io.Copy(h, f); err == nil {
+			sum = hex.EncodeToString(h.Sum(nil))
+		}
+		f.Close()
+	}
+	cand, err := matchLocal(ctx, tr.Name, tr.Album.Name, strings.Join(names, "/"), float64(tr.Duration)/1000, sum)
+	if err != nil {
+		netease.DiagNote("MATCH %s: %v", filepath.Base(it.Path), err)
+		return 0, false
+	}
+	if cand == nil || !localMatchAgrees(tr, *cand) {
+		return 0, true
+	}
+	return cand.ID, true
+}
+
+// localMatchAgrees is whether NetEase's song is the file's: as long, to 3
+// seconds, and with its title or its first artist.
+func localMatchAgrees(file, song netease.Track) bool {
+	if file.Duration > 0 && song.Duration > 0 && max(file.Duration-song.Duration, song.Duration-file.Duration) > 3000 {
+		return false
+	}
+	for _, ft := range localTitles(file.Name) {
+		for _, st := range localTitles(song.Name) {
+			if f := localFold(ft); f != "" && f == localFold(st) {
+				return true
+			}
+		}
+	}
+	if len(file.Artists) == 0 || len(song.Artists) == 0 {
+		return false
+	}
+	want := localFold(song.Artists[0].Name)
+	for _, name := range localArtistNames(file.Artists[0].Name) {
+		if f := localFold(name); f != "" && f == want {
+			return true
+		}
+	}
+	return false
+}
+
+// localMatchRow is 匹配本地音乐's row, under 本地音乐.
+func (a *app) localMatchRow(k *settingsKit) {
+	desc := "像网易云客户端的「匹配音乐」：把本地音乐里认不出是哪首歌的文件（没有标签的、由 NCM 转出的）发给网易云识别一次并记住，之后歌单里的这些歌直接用本地文件播放。只发送歌名、歌手、专辑、时长和文件的 MD5"
+	if a.lmatch.running {
+		k.rowOf(settingRow{label: "匹配本地音乐", desc: fmt.Sprintf("匹配中 %d/%d", a.lmatch.done, a.lmatch.all), keep: true, tip: desc}, func() {
+			if k.button("local-match-stop", "停止", nil, false, true).Clicked() {
+				a.stopLocalMatch()
+			}
+		})
+		return
+	}
+	shown := a.lmatch.last
+	if shown == "" {
+		shown = "开始匹配"
+	}
+	k.row("匹配本地音乐", desc, func() {
+		k.menu("local-match", "匹配本地音乐", shown, []string{"匹配新加的文件", "全部重新匹配"}, func(i int) {
+			a.startLocalMatch(i == 1)
+		})
+	})
+}

@@ -55,3 +55,65 @@ func TestOwnFileOfTwoArtists(t *testing.T) {
 		}
 	}
 }
+
+// A file with no tags, its name 「Shiggy Jr - サマータイムラブ (夏日之恋)」, is
+// NetEase's 「サマータイムラブ」 of 「Shiggy Jr.」: the translation in brackets
+// and the stop are no difference.
+func TestOwnFileNamedOtherwise(t *testing.T) {
+	a := newTestApp()
+	song := netease.Track{ID: 12, Name: "サマータイムラブ", Fee: 1, Duration: 256000, Artists: []netease.Artist{{Name: "Shiggy Jr."}}}
+	path := `D:\Music\Shiggy Jr - サマータイムラブ (夏日之恋).mp3`
+	a.lib.items = []download.Item{{Track: netease.Track{ID: downloadFileID(path), Name: "サマータイムラブ (夏日之恋)", Duration: 255582,
+		Artists: []netease.Artist{{Name: "Shiggy Jr"}}}, Path: path}}
+	a.noteLocalFiles()
+	if got := a.localFileFor(song); got != path {
+		t.Errorf("got %q, want its file", got)
+	}
+	for title, want := range map[string]int{"歌": 1, "歌 (TV size)": 2, "歌（翻译）[Live]": 3, "(全部在括号里)": 1} {
+		if got := localTitles(title); len(got) != want {
+			t.Errorf("localTitles(%q) = %q", title, got)
+		}
+	}
+}
+
+// A file 匹配本地音乐 found the song of plays for it by its ID, whatever its
+// name; and a file changed since is not taken for it.
+func TestMatchedFileByID(t *testing.T) {
+	a := newTestApp()
+	path := `D:\Music\track01.flac`
+	a.lmatch.loaded = true
+	a.lmatch.found = map[string]localMatchEntry{path: {ID: 77, Size: 1000}}
+	a.lib.items = []download.Item{{Track: netease.Track{ID: downloadFileID(path), Name: "track01", Duration: 1}, Path: path, Size: 1000}}
+	a.noteLocalFiles()
+	song := netease.Track{ID: 77, Name: "本当の名前", Fee: 1, Duration: 200000, Artists: []netease.Artist{{Name: "誰か"}}}
+	if got := a.localFileFor(song); got != path {
+		t.Errorf("got %q, want the matched file", got)
+	}
+	a.lib.items[0].Size = 2000
+	a.noteLocalFiles()
+	if got := a.localFileFor(song); got != "" {
+		t.Errorf("a changed file: %q", got)
+	}
+}
+
+// NetEase's guess is taken only when the file agrees: as long, and with its
+// title or its first artist.
+func TestLocalMatchAgrees(t *testing.T) {
+	file := netease.Track{Name: "サマータイムラブ (夏日之恋)", Duration: 255582, Artists: []netease.Artist{{Name: "Shiggy Jr"}}}
+	song := func(name, artist string, ms int64) netease.Track {
+		return netease.Track{ID: 1, Name: name, Duration: ms, Artists: []netease.Artist{{Name: artist}}}
+	}
+	for _, c := range []struct {
+		song netease.Track
+		want bool
+	}{
+		{song("サマータイムラブ", "Shiggy Jr.", 256000), true},
+		{song("Summertime Love", "Shiggy Jr.", 256000), true}, // its artist
+		{song("サマータイムラブ", "Shiggy Jr.", 262000), false},       // 6 seconds longer
+		{song("別の歌", "別の人", 256000), false},
+	} {
+		if got := localMatchAgrees(file, c.song); got != c.want {
+			t.Errorf("%s / %s: %v, want %v", c.song.Name, c.song.Artists[0].Name, got, c.want)
+		}
+	}
+}

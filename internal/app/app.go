@@ -347,6 +347,7 @@ type app struct {
 	support      supportState    // the support page (支持 Cloudy), under 关于
 	unlock       unlockState     // the overseas unlock's refresh (overseas.go)
 	exports      exportState     // 导出我的数据 (exports.go)
+	lmatch       localMatchState // 匹配本地音乐 (local_match_scan.go)
 	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
 	otherUsed    int64           // and the pictures' (art_disk.go)
 	updates      bool            // the update plugin is used (useUpdater)

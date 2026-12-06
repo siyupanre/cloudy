@@ -30,7 +30,16 @@ type localMatchEntry struct {
 	ID   int64 `json:"id"`
 	Size int64 `json:"size,omitempty"` // the file's then: one changed since is matched again
 	At   int64 `json:"at,omitempty"`
+	// By is "table" for a match the listener imported (导入匹配表), which
+	// matching leaves alone, and which a file with a song in its tags has
+	// too: a version of it in a playlist under another ID. Also are the
+	// further songs the table gave the file, other versions of it.
+	By   string  `json:"by,omitempty"`
+	Also []int64 `json:"also,omitempty"`
 }
+
+// matchByTable is By of a match imported from a table.
+const matchByTable = "table"
 
 type localMatchState struct {
 	loaded  bool
@@ -41,12 +50,18 @@ type localMatchState struct {
 	hits    int
 	cancel  context.CancelFunc
 	last    string // how the last run ended, for the listener
+	// importing is a match table being checked (local_tables.go), and
+	// imported how the last one went.
+	importing bool
+	imported  string
 }
 
 // matchLocal is NetEase's matching, which tests swap.
 var matchLocal = netease.MatchLocal
 
-func localMatchFile() string {
+// localMatchFile is where the matches are kept; "" for nowhere, as in
+// tests.
+var localMatchFile = func() string {
 	dir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		return ""
@@ -80,12 +95,21 @@ func (a *app) saveLocalMatches() {
 // localMatchFor is the NetEase song matching found the file at path, of
 // size bytes, to be; 0 for none.
 func (a *app) localMatchFor(path string, size int64) int64 {
+	if e, ok := a.localMatchOf(path, size); ok {
+		return e.ID
+	}
+	return 0
+}
+
+// localMatchOf is what was found of the file at path, of size bytes: false
+// for nothing, or nothing it still is.
+func (a *app) localMatchOf(path string, size int64) (localMatchEntry, bool) {
 	a.loadLocalMatches()
 	e, ok := a.lmatch.found[path]
 	if !ok || e.ID <= 0 || size > 0 && e.Size > 0 && e.Size != size {
-		return 0
+		return localMatchEntry{}, false
 	}
-	return e.ID
+	return e, true
 }
 
 // startLocalMatch matches the files of the local music that say no song:
@@ -104,7 +128,11 @@ func (a *app) startLocalMatch(again bool) {
 		if it.Track.ID > 0 || it.Path == "" {
 			continue // its tags say its song
 		}
-		if e, ok := a.lmatch.found[it.Path]; ok && !again && (e.Size == 0 || it.Size == 0 || e.Size == it.Size) {
+		e, ok := a.lmatch.found[it.Path]
+		if ok && e.By == matchByTable {
+			continue // the listener said which song it is
+		}
+		if ok && !again && (e.Size == 0 || it.Size == 0 || e.Size == it.Size) {
 			continue
 		}
 		todo = append(todo, it)
@@ -128,6 +156,9 @@ func (a *app) startLocalMatch(again bool) {
 				a.lmatch.done = i + 1
 				if !asked || gen != a.accountGen {
 					return // the network failed: tried again next time
+				}
+				if a.lmatch.found[it.Path].By == matchByTable {
+					return // imported while it was asked
 				}
 				a.lmatch.found[it.Path] = localMatchEntry{ID: id, Size: it.Size, At: time.Now().Unix()}
 				if id > 0 {

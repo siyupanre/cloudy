@@ -103,6 +103,7 @@ func (a *app) localHeader(c *ui.Context) {
 					a.toast = "正在重新读取本地音乐"
 				}},
 				{label: "匹配本地音乐", icon: iconSearch, do: func() { a.startLocalMatch(false) }},
+				{label: "导入匹配表…", icon: iconPlus, do: a.importMatchTable},
 			}}
 		},
 	})

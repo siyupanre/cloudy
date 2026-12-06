@@ -32,6 +32,8 @@ func newTestApp() *app {
 	a.recent.loaded = true
 	a.recognized.loaded = true
 	recognizedPath = func() (string, error) { return "", os.ErrNotExist }
+	// Nor are the developer's matches of local files read, or written.
+	localMatchFile = func() string { return "" }
 	// The system is not asked, as no app runs: starting at login is off,
 	// and the outputs are none.
 	off := false

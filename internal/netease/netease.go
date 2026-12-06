@@ -67,6 +67,9 @@ type Track struct {
 	No    Num      `json:"no,omitempty"`
 	Cd    Num      `json:"cd,omitempty"`
 	Alias []string `json:"alia"`
+	// Trans is NetEase's translation of its name, as 夏日之恋 of
+	// サマータイムラブ: a file may be named by it.
+	Trans []string `json:"tns,omitempty"`
 	// Reason says why a daily recommendation was picked.
 	Reason string `json:"reason"`
 	// Privilege is what the listener may do with the track, if known.

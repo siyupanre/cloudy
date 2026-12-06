@@ -68,13 +68,17 @@ func (a *app) noteLocalFiles() {
 	for _, it := range a.dl.items {
 		add(it.Track, it.Path)
 	}
-	// What 匹配本地音乐 found the files without an ID to be.
+	// What 匹配本地音乐 found the files without an ID to be, and what the
+	// listener's tables said of any (导入匹配表).
 	for _, it := range a.lib.items {
-		if it.Track.ID > 0 {
+		e, ok := a.localMatchOf(it.Path, it.Size)
+		if !ok || it.Track.ID > 0 && e.By != matchByTable {
 			continue
 		}
-		if id := a.localMatchFor(it.Path, it.Size); id > 0 && idx.ids[id] == "" {
-			idx.ids[id] = it.Path
+		for _, id := range append([]int64{e.ID}, e.Also...) {
+			if id > 0 && idx.ids[id] == "" {
+				idx.ids[id] = it.Path
+			}
 		}
 	}
 	a.localFiles.Store(idx)
@@ -85,31 +89,62 @@ func (a *app) noteLocalFiles() {
 // song, or one by its title and first artist and as long, for a song
 // NetEase won't play, or any with PreferLocal. It is safe on any goroutine.
 func (a *app) localFileFor(t netease.Track) string {
+	path, _ := a.localFileHow(t, false)
+	return path
+}
+
+// How localFileHow found a song's file.
+const (
+	localByDownload = "本地·已下载"
+	localByID       = "本地·按ID"
+	localByName     = "本地·按歌名"
+)
+
+// localFileHow is localFileFor, and how the file was found; with anyway,
+// by name for a song NetEase would play too, as 歌单匹配情况 lists them.
+func (a *app) localFileHow(t netease.Track, anyway bool) (path, how string) {
 	if path := a.downloadedFile(t.ID); path != "" {
-		return path
+		return path, localByDownload
 	}
 	idx, _ := a.localFiles.Load().(*localIndex)
 	if idx == nil {
-		return ""
+		return "", ""
 	}
 	if path := idx.ids[t.ID]; path != "" {
-		return path
+		return path, localByID
 	}
-	if idx.byName == nil || t.Duration <= 0 || !idx.prefer && t.Playable() {
-		return ""
+	if idx.byName == nil || t.Duration <= 0 || !anyway && !idx.prefer && t.Playable() {
+		return "", ""
 	}
 	artist := ""
 	if len(t.Artists) > 0 {
 		artist = t.Artists[0].Name
 	}
-	for _, title := range localTitles(t.Name) {
+	for _, title := range songTitles(t) {
 		for _, c := range idx.byName[localNameKey(title, artist)] {
 			if c.duration > 0 && max(c.duration-t.Duration, t.Duration-c.duration) <= localMatchSlack {
-				return c.path
+				return c.path, localByName
 			}
 		}
 	}
-	return ""
+	return "", ""
+}
+
+// songTitles are the titles a NetEase song's file may be named by: its
+// name, and NetEase's other names of it and translations, with what a
+// bracket at the end adds or without (localTitles).
+func songTitles(t netease.Track) []string {
+	var titles []string
+	seen := map[string]bool{}
+	for _, name := range append(append([]string{t.Name}, t.Trans...), t.Alias...) {
+		for _, title := range localTitles(name) {
+			if f := localFold(title); f != "" && !seen[f] {
+				seen[f] = true
+				titles = append(titles, title)
+			}
+		}
+	}
+	return titles
 }
 
 // localTitles are the titles a song may be found under: as written, and

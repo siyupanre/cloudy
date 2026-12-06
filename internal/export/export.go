@@ -30,6 +30,9 @@ const (
 	Rank       Kind = "rank"       // 听歌排行
 	Playlists  Kind = "playlists"  // 我创建的歌单
 	Subscribed Kind = "subscribed" // 收藏的歌单名称
+	// The app's own two (local.go): it knows the files.
+	LocalSongs    Kind = "local-songs"    // 本地歌曲列表
+	PlaylistMatch Kind = "playlist-match" // 歌单匹配情况
 )
 
 // Title is what the listener calls it.
@@ -43,6 +46,10 @@ func (k Kind) Title() string {
 		return "我创建的歌单"
 	case Subscribed:
 		return "收藏的歌单名称"
+	case LocalSongs:
+		return "本地歌曲列表"
+	case PlaylistMatch:
+		return "歌单匹配情况"
 	}
 	return string(k)
 }

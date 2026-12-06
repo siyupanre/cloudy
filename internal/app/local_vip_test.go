@@ -35,3 +35,23 @@ func TestUnplayableFromOwnFile(t *testing.T) {
 		t.Error("VIP song without a file plays")
 	}
 }
+
+// A file of a song of two artists, its tag joining them, is found by the
+// first: read as one name, it never was.
+func TestOwnFileOfTwoArtists(t *testing.T) {
+	a := newTestApp()
+	song := netease.Track{ID: 11, Name: "質問、恋って何でしょうか?", Fee: 1, Duration: 184000,
+		Artists: []netease.Artist{{Name: "MARUMOCHI from HoneyWorks"}, {Name: "ハコニワリリィ"}}}
+	path := `D:\Music\質問、恋って何でしょうか？.mp3`
+	a.lib.items = []download.Item{{Track: netease.Track{ID: downloadFileID(path), Name: "質問、恋って何でしょうか?", Duration: 183771,
+		Artists: []netease.Artist{{Name: "MARUMOCHI from HoneyWorks/ハコニワリリィ"}}}, Path: path}}
+	a.noteLocalFiles()
+	if got := a.localFileFor(song); got != path {
+		t.Errorf("got %q, want its file", got)
+	}
+	for _, tag := range []string{"A、B", "A; B", "A，B", "A & B"} {
+		if names := localArtistNames(tag); len(names) != 3 || names[1] != "A" || names[2] != "B" {
+			t.Errorf("localArtistNames(%q) = %q", tag, names)
+		}
+	}
+}

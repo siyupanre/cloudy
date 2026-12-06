@@ -47,8 +47,16 @@ func (a *app) noteLocalFiles() {
 		if tr.ID > 0 || path == "" {
 			return // a NetEase song's file is found by its ID
 		}
-		if key := localMatchKey(tr); key != "" {
-			idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
+		artist := ""
+		if len(tr.Artists) > 0 {
+			artist = tr.Artists[0].Name
+		}
+		seen := map[string]bool{}
+		for _, name := range localArtistNames(artist) {
+			if key := localKey(tr.Name, name); key != "" && !seen[key] {
+				seen[key] = true
+				idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
+			}
 		}
 	}
 	for _, it := range a.lib.items {
@@ -104,11 +112,35 @@ func localMatchKey(t netease.Track) string {
 	if len(t.Artists) > 0 {
 		artist = t.Artists[0].Name
 	}
-	title, artist := localFold(t.Name), localFold(artist)
+	return localKey(t.Name, artist)
+}
+
+// localKey is localMatchKey of a title and an artist.
+func localKey(title, artist string) string {
+	title, artist = localFold(title), localFold(artist)
 	if title == "" || artist == "" || artist == localFold("未知歌手") {
 		return ""
 	}
 	return title + "\x00" + artist
+}
+
+// localArtistNames are the names a file's artist tag may give its first
+// artist as: the tag as written, and, several joined in it ("A/B", "A、B",
+// "A; B", as NetEase's own downloads and converters write them), each of
+// them. NetEase's first artist is then found among them: read as one name,
+// "MARUMOCHI from HoneyWorks/ハコニワリリィ" was no artist NetEase knows,
+// and no song of two artists was found by name.
+func localArtistNames(tag string) []string {
+	names := []string{tag}
+	parts := strings.FieldsFunc(tag, func(r rune) bool { return strings.ContainsRune("/／、;；,，&＆", r) })
+	if len(parts) > 1 {
+		for _, p := range parts {
+			if p = strings.TrimSpace(p); p != "" {
+				names = append(names, p)
+			}
+		}
+	}
+	return names
 }
 
 // localFold folds a name for matching.

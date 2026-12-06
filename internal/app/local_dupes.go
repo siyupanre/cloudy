@@ -191,7 +191,7 @@ func (a *app) dupesDialog(c *ui.Context) {
 					})
 					for fi, it := range g.items {
 						ui.Row(c.Key(fmt.Sprintf("g%d-f%d", gi, fi))).Gap(4).AlignItems(ui.Center).Children(func() {
-							row := ui.ButtonBase(c.Key(fmt.Sprintf("file-%d-%d", gi, fi))).Grow(1).Shrink(1).MinWidth(0).Height(52).PaddingX(10).Radius(12).
+							row := ui.ButtonBase(c.Key(fmt.Sprintf("file-%d-%d", gi, fi))).Grow(1).Shrink(1).MinWidth(0).Height(52).PaddingX(10).Radius(14).
 								AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label("复制文件名 " + filepath.Base(it.Path)).
 								Tooltip(it.Path)
 							if row.Hovered() {

@@ -2,12 +2,14 @@ package app
 
 import (
 	"math"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/shader"
 
+	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/player"
 )
 
@@ -117,6 +119,7 @@ type backdropCache struct {
 	fadeAt time.Time  // when it began to
 	art    *artwork
 	tint   ui.Color
+	song   string   // the song painted, by backdropSong (fork)
 	cover  ui.Color // the cover's color, whatever the scene paints in
 	fog    bool
 	style  string    // the scene of the fog (settings.FogStyle)
@@ -174,10 +177,17 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 			}
 		}
 		now := p.Now()
-		if bd.canvas != nil && (bd.art != art || bd.tint != tint) {
-			// Another song: the last one's stays as it was, fading out.
+		song := backdropSong(pl.Current())
+		if bd.canvas != nil && (bd.art != art || bd.tint != tint) && (song != bd.song || bd.art == nil) {
+			// Another song, or its cover in at last: the last one's stays as
+			// it was, fading out. The same song's cover coming again, as
+			// another artwork of the same image or another path to it, is
+			// only painted again (fork): swapping, the song's own frame
+			// before showed for a frame each time, the bokeh leaping about
+			// (the user's recording, 1.4.6-siyu build-14).
 			bd.canvas, bd.before, bd.fadeAt = bd.before, bd.canvas, now
 		}
+		bd.song = song
 		moving := fog && gpu && !still
 		var lv [player.Bands]float32
 		var live bool
@@ -478,4 +488,13 @@ func (a *app) backdropOver(p *ui.Painter, win, band ui.Rect, alpha func(t float3
 			p.ImageRegion(bd.before.Bitmap(), src, dst, ui.ImageOptions{Tint: white.Alpha(o * before)})
 		}
 	}
+}
+
+// backdropSong names the song tr is, for the backdrop to tell another song
+// from the same one's cover coming again.
+func backdropSong(tr *netease.Track) string {
+	if tr == nil {
+		return ""
+	}
+	return strconv.FormatInt(tr.ID, 10) + "\x00" + strconv.FormatInt(tr.ProgramID, 10) + "\x00" + tr.LocalPath
 }

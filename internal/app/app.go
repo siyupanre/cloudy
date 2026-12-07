@@ -545,6 +545,7 @@ func Run() error {
 		a.useMoreWords()
 		a.useOwnLyrics()
 		a.useLyricsFolder() // fork
+		a.moveSiblingFolders()
 		a.useMediaCover(false)
 		a.useOwnCovers()
 		a.pl.Normalize = func() bool { return a.settings.Normalize }

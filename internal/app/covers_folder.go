@@ -9,8 +9,8 @@ import (
 )
 
 // The covers taken out of the listener's files, of the local music and of
-// the downloads, are kept in a folder of their choosing (fork): beside the
-// lyrics folder by default, Cloudy 封面 beside Cloudy 歌词, where they can see
+// the downloads, are kept in a folder of their choosing (fork): by default
+// Cloudy 封面 in the downloads folder, beside Cloudy 歌词, where they can see
 // them, and no cleaning of the cache takes them. Moved, the files' covers
 // are taken out again, into the new folder, as the folders are next read.
 
@@ -19,7 +19,59 @@ func (a *app) coverFolder() string {
 	if dir := strings.TrimSpace(a.settings.CoverFolder); dir != "" {
 		return dir
 	}
-	return filepath.Join(filepath.Dir(a.downloadFolder()), "Cloudy 封面")
+	return filepath.Join(a.downloadFolder(), "Cloudy 封面")
+}
+
+// moveFolderInto moves what is in old into dir, the folder that took its
+// place: by renaming it, if dir is not there yet, else file by file, those
+// dir has not, old taken away once empty. Nothing is overwritten.
+func moveFolderInto(old, dir string) {
+	if old == "" || dir == "" || downloadPathKey(old) == downloadPathKey(dir) {
+		return
+	}
+	if info, err := os.Stat(old); err != nil || !info.IsDir() {
+		return
+	}
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		if os.MkdirAll(filepath.Dir(dir), 0o755) == nil && os.Rename(old, dir) == nil {
+			return
+		}
+	}
+	entries, err := os.ReadDir(old)
+	if err != nil || os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		to := filepath.Join(dir, e.Name())
+		if _, err := os.Stat(to); err == nil {
+			os.Remove(filepath.Join(old, e.Name())) // the same, or the newer, is there
+			continue
+		}
+		os.Rename(filepath.Join(old, e.Name()), to)
+	}
+	os.Remove(old) // only if empty
+}
+
+// moveSiblingFolders moves the cover and lyrics folders of the version
+// before, beside the downloads folder, into it, where they are now, unless
+// the listener chose folders of their own.
+func (a *app) moveSiblingFolders() {
+	parent := filepath.Dir(a.downloadFolder())
+	var moves [][2]string
+	if a.settings.CoverFolder == "" {
+		moves = append(moves, [2]string{filepath.Join(parent, "Cloudy 封面"), a.coverFolder()})
+	}
+	if a.settings.LyricsFolder == "" {
+		moves = append(moves, [2]string{filepath.Join(parent, "Cloudy 歌词"), a.lyricsFolder()})
+	}
+	go func() {
+		for _, m := range moves {
+			moveFolderInto(m[0], m[1])
+		}
+	}()
 }
 
 // setCoverFolder keeps dir, "" for the default, as the cover folder, and

@@ -72,3 +72,32 @@ func TestCoverGone(t *testing.T) {
 		t.Error("a cover of the listener's own")
 	}
 }
+
+// The folders of the version before, beside the downloads folder, move into
+// it: whole, or file by file into one there already, nothing overwritten.
+func TestMoveFolderInto(t *testing.T) {
+	root := t.TempDir()
+	old, dir := filepath.Join(root, "Cloudy 歌词"), filepath.Join(root, "下载", "Cloudy 歌词")
+	os.MkdirAll(old, 0o755)
+	os.WriteFile(filepath.Join(old, "a.lrc"), []byte("old a"), 0o644)
+	moveFolderInto(old, dir)
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.lrc")); string(b) != "old a" {
+		t.Fatalf("renamed: %q", b)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the old folder is still there")
+	}
+	os.MkdirAll(old, 0o755)
+	os.WriteFile(filepath.Join(old, "a.lrc"), []byte("older a"), 0o644)
+	os.WriteFile(filepath.Join(old, "b.lrc"), []byte("b"), 0o644)
+	moveFolderInto(old, dir)
+	if a, _ := os.ReadFile(filepath.Join(dir, "a.lrc")); string(a) != "old a" {
+		t.Errorf("overwritten: %q", a)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "b.lrc")); string(b) != "b" {
+		t.Errorf("not moved: %q", b)
+	}
+	if _, err := os.Stat(old); err == nil {
+		t.Error("the old folder is still there, emptied")
+	}
+}

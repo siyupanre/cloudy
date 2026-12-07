@@ -161,31 +161,19 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
 		return nil, err
 	}
-	portFile := filepath.Join(o.ProfileDir, "DevToolsActivePort")
-	os.Remove(portFile)
-	args := []string{
-		"--user-data-dir=" + o.ProfileDir,
-		"--remote-debugging-port=0",
-		"--no-first-run",
-		"--no-default-browser-check",
-		"--disable-sync",
-		"--hide-crash-restore-bubble",
-		"--disable-features=Translate",
-		"--window-position=-32000,-32000",
-		"--window-size=1000,700",
+	b, err := launch(ctx, browser, o)
+	if errors.Is(err, errProfileInUse) {
+		// A browser left running on the profile, by an app that quit
+		// halfway: it goes, and the browser starts again.
+		logf("the profile was in use: ending what held it")
+		endStale(o.ProfileDir)
+		b, err = launch(ctx, browser, o)
 	}
-	args = append(args, o.ExtraArgs...)
-	args = append(args, "about:blank")
-	cmd := exec.Command(browser, args...)
-	hideWindow(cmd)
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("unlock: starting the browser: %w", err)
+	if err != nil {
+		return nil, err
 	}
-	exited := make(chan struct{})
-	go func() {
-		cmd.Wait()
-		close(exited)
-	}()
+	cmd, exited, port, path := b.cmd, b.exited, b.port, b.path
+	defer b.release()
 	defer func() {
 		select {
 		case <-exited:
@@ -195,11 +183,6 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 		}
 	}()
 
-	port, path, err := waitPortFile(ctx, portFile, exited)
-	if err != nil {
-		cmd.Process.Kill()
-		return nil, err
-	}
 	ws, err := dialWS("127.0.0.1:"+port, path, 10*time.Second)
 	if err != nil {
 		cmd.Process.Kill()
@@ -221,6 +204,57 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	return res, nil
 }
 
+// errProfileInUse is a browser that closed as soon as it started: another,
+// on the same profile, took what it was to open.
+var errProfileInUse = errors.New("unlock: the browser closed at once (is the profile open elsewhere?)")
+
+// launched is the browser started, and its DevTools.
+type launched struct {
+	cmd        *exec.Cmd
+	exited     chan struct{}
+	port, path string
+	release    func() // ends what is left of it (bindToApp)
+}
+
+// launch starts the browser on o's profile, out of sight, bound to end with
+// the app, and waits for the DevTools port it tells in the profile.
+func launch(ctx context.Context, browser string, o Options) (*launched, error) {
+	portFile := filepath.Join(o.ProfileDir, "DevToolsActivePort")
+	os.Remove(portFile)
+	args := []string{
+		"--user-data-dir=" + o.ProfileDir,
+		"--remote-debugging-port=0",
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-sync",
+		"--hide-crash-restore-bubble",
+		"--disable-features=Translate",
+		"--window-position=-32000,-32000",
+		"--window-size=1000,700",
+	}
+	args = append(args, o.ExtraArgs...)
+	args = append(args, "about:blank")
+	cmd := exec.Command(browser, args...)
+	hideWindow(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("unlock: starting the browser: %w", err)
+	}
+	r := &launched{cmd: cmd, exited: make(chan struct{}), release: bindToApp(cmd)}
+	go func() {
+		cmd.Wait()
+		close(r.exited)
+	}()
+	port, path, err := waitPortFile(ctx, portFile, r.exited)
+	if err != nil {
+		cmd.Process.Kill()
+		<-r.exited
+		r.release()
+		return nil, err
+	}
+	r.port, r.path = port, path
+	return r, nil
+}
+
 func waitPortFile(ctx context.Context, file string, exited <-chan struct{}) (port, path string, err error) {
 	for {
 		if b, err := os.ReadFile(file); err == nil {
@@ -233,7 +267,7 @@ func waitPortFile(ctx context.Context, file string, exited <-chan struct{}) (por
 		}
 		select {
 		case <-exited:
-			return "", "", errors.New("unlock: the browser closed at once (is the profile open elsewhere?)")
+			return "", "", errProfileInUse
 		case <-ctx.Done():
 			return "", "", fmt.Errorf("unlock: the browser did not start: %w", ctx.Err())
 		case <-time.After(150 * time.Millisecond):

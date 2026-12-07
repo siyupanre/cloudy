@@ -378,12 +378,12 @@ type settings struct {
 	// one song, by dupKey (local_dupes.go).
 	DupesIgnored []string `json:"dupesIgnored,omitempty"`
 	// LyricsFolder is where the lyrics of local files are saved, "" for
-	// Cloudy 歌词 beside the downloads; LyricsNoSave turns saving off
+	// Cloudy 歌词 in the downloads folder; LyricsNoSave turns saving off
 	// (lyrics_folder.go).
 	LyricsFolder string `json:"lyricsFolder,omitempty"`
 	LyricsNoSave bool   `json:"lyricsNoSave,omitempty"`
 	// CoverFolder is where covers taken out of files are kept, "" for
-	// Cloudy 封面 beside the lyrics folder's default (covers_folder.go).
+	// Cloudy 封面 in the downloads folder (covers_folder.go).
 	CoverFolder string `json:"coverFolder,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`

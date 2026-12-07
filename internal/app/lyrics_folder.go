@@ -30,7 +30,7 @@ func (a *app) lyricsFolder() string {
 	if dir := strings.TrimSpace(a.settings.LyricsFolder); dir != "" {
 		return dir
 	}
-	return filepath.Join(filepath.Dir(a.downloadFolder()), "Cloudy 歌词")
+	return filepath.Join(a.downloadFolder(), "Cloudy 歌词")
 }
 
 // useLyricsFolder has the player read lyrics saved in the folder, and tell

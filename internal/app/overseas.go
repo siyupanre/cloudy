@@ -82,6 +82,9 @@ func (a *app) startUnlock(auto bool) {
 			ProfileDir: filepath.Join(dir, "unlock-browser"),
 			Log:        func(s string) { netease.DiagNote("UNLOCK %s", s) },
 		})
+		if err != nil {
+			netease.DiagNote("UNLOCK failed: %v", err)
+		}
 		a.post(func() {
 			a.unlock.running = false
 			if gen != a.accountGen {
@@ -116,6 +119,8 @@ func unlockFailure(err error) string {
 		return "网页版不认当前的登录，重新登录一次再试"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "等太久了，网络可能不太好"
+	case strings.Contains(err.Error(), "closed at once"):
+		return "后台浏览器被占用，关掉多余的 Edge 窗口后再试"
 	}
 	return err.Error()
 }

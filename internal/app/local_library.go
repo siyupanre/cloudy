@@ -46,18 +46,19 @@ func (a *app) libraryStore() download.Store {
 	return download.Store{Path: a.lib.index}
 }
 
-// libraryArt is where the covers of the library's files are kept: with the
-// user data, not the cache, which cleaning it, Cloudy's or another app's,
-// took and left the list grey (fork, coverArtDir).
+// libraryArt is where the covers of the library's files are kept: the
+// listener's cover folder, not the cache, which cleaning it, Cloudy's or
+// another app's, took and left the list grey (fork, covers_folder.go).
 func (a *app) libraryArt() string {
 	if a.lib.artDir == "" {
-		a.lib.artDir = coverArtDir("local-covers")
+		a.lib.artDir = a.coverFolder()
 	}
 	return a.lib.artDir
 }
 
 // coverArtDir is the folder name of the user data directory covers taken
-// out of files are kept in, "" without one.
+// out of files were kept in, by the fork before the cover folder; "" without
+// one.
 func coverArtDir(name string) string {
 	dir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
@@ -66,15 +67,19 @@ func coverArtDir(name string) string {
 	return filepath.Join(dir, name)
 }
 
-// coverGone reports whether tr's cover is a file that is no longer there,
-// or one in the cache, where they were kept before coverArtDir: its file is
-// read again, for the cover in it.
-func coverGone(tr netease.Track) bool {
+// coverGone reports whether tr's cover, taken out of its file, is to be
+// taken out again: its image is no longer there, or is not in dir, the cover
+// folder, as one kept in the cache, or in another folder before. A cover of
+// the listener's own (own-covers) or of NetEase's stays.
+func coverGone(tr netease.Track, dir string) bool {
 	pic := tr.Album.PicURL
 	if pic == "" || strings.Contains(pic, "://") || !filepath.IsAbs(pic) {
 		return false
 	}
-	if cache, err := mygo.App.Path(mygo.PathCache); err == nil && strings.HasPrefix(downloadPathKey(pic), downloadPathKey(cache)) {
+	if filepath.Base(filepath.Dir(pic)) == "own-covers" {
+		return false
+	}
+	if dir != "" && !pathWithin(dir, pic) {
 		return true
 	}
 	_, err := os.Stat(pic)
@@ -139,6 +144,9 @@ func (a *app) scanLibraryLater() {
 		}
 		a.setLibrary(items)
 		a.libraryStore().Save(items)
+		if err == nil {
+			a.dropOldCovers("local-covers") // fork: moved to the cover folder
+		}
 		a.redraw()
 	}
 	a.lib.scanning = gen
@@ -188,7 +196,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) && !coverGone(it.Track) {
+		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
 			it.Path = path
 			out = append(out, it)
 			continue

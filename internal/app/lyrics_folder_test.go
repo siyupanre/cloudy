@@ -52,16 +52,23 @@ func TestLyricsSavedInFolder(t *testing.T) {
 	}
 }
 
-// A cover taken out of a file, whose file is gone, is read again; one at
-// NetEase, or still there, is not.
+// A cover taken out of a file is taken out again when its image is gone, or
+// is not in the cover folder; one at NetEase, or of the listener's own, not.
 func TestCoverGone(t *testing.T) {
 	there := filepath.Join(t.TempDir(), "c.jpg")
 	os.WriteFile(there, []byte("x"), 0o644)
 	cover := func(pic string) netease.Track { return netease.Track{Album: netease.Album{PicURL: pic}} }
-	if coverGone(cover("")) || coverGone(cover("https://p1.music.126.net/x.jpg")) || coverGone(cover(there)) {
+	dir := filepath.Dir(there)
+	if coverGone(cover(""), dir) || coverGone(cover("https://p1.music.126.net/x.jpg"), dir) || coverGone(cover(there), dir) {
 		t.Error("a cover that is there")
 	}
-	if !coverGone(cover(filepath.Join(t.TempDir(), "gone.jpg"))) {
+	if !coverGone(cover(filepath.Join(dir, "gone.jpg")), dir) {
 		t.Error("a cover that is gone")
+	}
+	if !coverGone(cover(there), t.TempDir()) {
+		t.Error("a cover in another folder than the cover folder")
+	}
+	if own := filepath.Join(t.TempDir(), "own-covers", "x.jpg"); coverGone(cover(own), dir) {
+		t.Error("a cover of the listener's own")
 	}
 }

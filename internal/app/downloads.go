@@ -155,7 +155,7 @@ func (a *app) loadDownloads(scan bool) {
 		return
 	}
 	if a.dl.artDir == "" {
-		a.dl.artDir = coverArtDir("download-covers") // fork: not the cache
+		a.dl.artDir = a.coverFolder() // fork: not the cache (covers_folder.go)
 	}
 	a.dl.err = ""
 	store := a.downloadStore()
@@ -221,6 +221,8 @@ func (a *app) scanDownloadsLater(dir string, indexed []download.Item) {
 		a.fixDownloads()
 		if err := a.saveDownloads(); err != nil {
 			a.dl.err = "无法保存下载记录"
+		} else if a.dl.err == "" {
+			a.dropOldCovers("download-covers") // fork: moved to the cover folder
 		}
 	}
 	a.dl.scanning = gen
@@ -268,7 +270,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 		info, statErr := os.Stat(path)
 		// Another app wrote its tags since it was read: read again (#347).
 		changed := ok && statErr == nil && !it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())
-		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) && !coverGone(it.Track) {
+		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
 			// The index says all there is: the file need not be read.
 			seen[key] = true
 			it.Path = path
@@ -290,7 +292,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 				it.Tagged = s.NeteaseID > 0
 			default:
 				it.Path = path
-				gone := coverGone(it.Track)
+				gone := coverGone(it.Track, artDir)
 				it.Track = downloadDetails(it.Track, *s)
 				if gone {
 					// Its cover, taken out of it again (fork, coverGone).
@@ -720,9 +722,7 @@ func downloadCover(s local.Song, dir string) string {
 		return ""
 	}
 	if dir == "" {
-		if dir = coverArtDir("download-covers"); dir == "" { // fork: not the cache
-			return ""
-		}
+		return "" // fork: no cover folder, no cover kept
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""

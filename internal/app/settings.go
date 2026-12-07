@@ -382,6 +382,9 @@ type settings struct {
 	// (lyrics_folder.go).
 	LyricsFolder string `json:"lyricsFolder,omitempty"`
 	LyricsNoSave bool   `json:"lyricsNoSave,omitempty"`
+	// CoverFolder is where covers taken out of files are kept, "" for
+	// Cloudy 封面 beside the lyrics folder's default (covers_folder.go).
+	CoverFolder string `json:"coverFolder,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 	// RecognizeMic has songs recognized (听歌识曲) from the microphone rather

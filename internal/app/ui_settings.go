@@ -1182,6 +1182,7 @@ func (a *app) settingsStoragePage(k *settingsKit) {
 			a.localMatchRow(k)
 			a.matchTableRow(k)
 			a.lyricsFolderRows(k)
+			a.coverFolderRow(k)
 		}
 		k.row("优先播放本地同名歌曲", "在线歌曲和本地音乐、下载文件夹里的文件歌名、歌手相同且时长相差 2 秒以内时，直接播放本地文件。网易云客户端下载的文件不用打开也能认出。没有播放权限的歌（比如以前趁有 VIP 时下载的）不管开不开都会这样找本地文件，找到就不再变灰", func() {
 			k.toggle("prefer-local", "优先播放本地同名歌曲", &s.PreferLocal, false, a.noteLocalFiles)

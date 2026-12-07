@@ -6,10 +6,8 @@
 # others.
 name: Test
 
+# fork: run by hand, not on every push, to keep the fork's compute low.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:

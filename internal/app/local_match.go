@@ -7,6 +7,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/netease"
 )
 
@@ -44,29 +45,28 @@ func (a *app) noteLocalFiles() {
 			idx.ids[id] = it.Path
 		}
 	}
-	add := func(tr netease.Track, path string) {
-		if tr.ID > 0 || path == "" {
+	add := func(it download.Item) {
+		if it.Track.ID > 0 || it.Path == "" {
 			return // a NetEase song's file is found by its ID
 		}
-		artist := ""
-		if len(tr.Artists) > 0 {
-			artist = tr.Artists[0].Name
-		}
 		seen := map[string]bool{}
-		for _, title := range localTitles(tr.Name) {
-			for _, name := range localArtistNames(artist) {
-				if key := localNameKey(title, name); key != "" && !seen[key] {
-					seen[key] = true
-					idx.byName[key] = append(idx.byName[key], localCandidate{path, tr.Duration})
+		// Each way its name may be read (local_names.go).
+		for _, r := range nameReadings(it) {
+			for _, title := range localTitles(r.title) {
+				for _, name := range localArtistNames(r.artist) {
+					if key := localNameKey(title, name); key != "" && !seen[key] {
+						seen[key] = true
+						idx.byName[key] = append(idx.byName[key], localCandidate{it.Path, it.Track.Duration})
+					}
 				}
 			}
 		}
 	}
 	for _, it := range a.lib.items {
-		add(it.Track, it.Path)
+		add(it)
 	}
 	for _, it := range a.dl.items {
-		add(it.Track, it.Path)
+		add(it)
 	}
 	// What 匹配本地音乐 found the files without an ID to be, and what the
 	// listener's tables said of any (导入匹配表).

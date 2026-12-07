@@ -163,7 +163,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) {
+		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) {
 			it.Path = path
 			out = append(out, it)
 			continue
@@ -178,6 +178,20 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		progress(len(paths), len(paths))
 	}
 	return out, failed
+}
+
+// garbledTrack reports whether tr was read from tags in GBK as UTF-8, as
+// before local.legacyText: its file is read again (fork).
+func garbledTrack(tr netease.Track) bool {
+	if local.Garbled(tr.Name) || local.Garbled(tr.Album.Name) {
+		return true
+	}
+	for _, ar := range tr.Artists {
+		if local.Garbled(ar.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // scanningLibrary reports whether the folders are being read, and how far.

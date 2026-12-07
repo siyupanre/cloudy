@@ -68,12 +68,17 @@ func findLocalDuplicates(items []download.Item, idOf func(download.Item) int64) 
 		}
 	}
 	for i, it := range items {
-		title := localFold(dupTitle(it.Track.Name))
-		if title != "" {
+		// Each way its name may be read: a file's name may be "title -
+		// artist" as well as "artist - title" (local_names.go).
+		for _, r := range nameReadings(it) {
+			title := localFold(dupTitle(r.title))
+			if title == "" || r.artist == "" && len(it.Track.Artists) > 0 && trackArtist(it.Track) != "" {
+				continue // a reading without the artist it has
+			}
 			artist := ""
-			if len(it.Track.Artists) > 0 && it.Track.Artists[0].Name != "未知歌手" {
+			if r.artist != "" {
 				// The first of those a tag names together, as 甲/乙.
-				names := localArtistNames(it.Track.Artists[0].Name)
+				names := localArtistNames(r.artist)
 				artist = localFold(names[min(1, len(names)-1)])
 			}
 			join("name\x00"+title+"\x00"+artist, i)

@@ -218,10 +218,6 @@ func (a *app) stopLocalMatch() {
 // could not be asked: then nothing is learnt.
 func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, asked bool) {
 	tr := it.Track
-	names := make([]string, 0, len(tr.Artists))
-	for _, ar := range tr.Artists {
-		names = append(names, ar.Name)
-	}
 	sum := ""
 	if f, err := os.Open(it.Path); err == nil {
 		h := md5.New()
@@ -230,15 +226,40 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 		}
 		f.Close()
 	}
-	cand, err := matchLocal(ctx, tr.Name, tr.Album.Name, strings.Join(names, "/"), float64(tr.Duration)/1000, sum)
-	if err != nil {
-		netease.DiagNote("MATCH %s: %v", filepath.Base(it.Path), err)
-		return nil, false
+	// Each way its name may be read, the likeliest first: a name from the
+	// file's name may be either way round (local_names.go).
+	for i, r := range nameReadings(it) {
+		if i == 3 || ctx.Err() != nil {
+			break
+		}
+		artists := r.artist
+		if i == 0 {
+			names := make([]string, 0, len(tr.Artists))
+			for _, ar := range tr.Artists {
+				if ar.Name != "未知歌手" {
+					names = append(names, ar.Name)
+				}
+			}
+			artists = strings.Join(names, "/")
+		}
+		cand, err := matchLocal(ctx, r.title, tr.Album.Name, artists, float64(tr.Duration)/1000, sum)
+		if err != nil {
+			netease.DiagNote("MATCH %s: %v", filepath.Base(it.Path), err)
+			return nil, false
+		}
+		read := tr
+		read.Name, read.Artists = r.title, nil
+		if r.artist != "" {
+			read.Artists = []netease.Artist{{Name: r.artist}}
+		}
+		if i == 0 {
+			read.Artists = tr.Artists
+		}
+		if cand != nil && cand.ID > 0 && localMatchAgrees(read, *cand) {
+			return cand, true
+		}
 	}
-	if cand == nil || cand.ID <= 0 || !localMatchAgrees(tr, *cand) {
-		return nil, true
-	}
-	return cand, true
+	return nil, true
 }
 
 // localMatchAgrees is whether NetEase's song is the file's: as long, to 3

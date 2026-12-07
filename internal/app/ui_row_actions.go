@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"netease-music-mygo/internal/netease"
@@ -73,11 +74,15 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 			if a.downloadedSong(tr) {
 				done := menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent.Alpha(0.85), "已下载"))
 				done.Tooltip("已下载")
-			} else if !tr.Playable() && a.localFileFor(*tr) != "" {
+			} else if file := a.ownFileOf(tr); file != "" {
 				// The listener's own file of it, in their local music:
-				// not a download of Cloudy's, so nothing here deletes it.
+				// not a download of Cloudy's, so nothing here deletes it,
+				// and nothing downloads it again (fork).
 				done := menu(iconButton(c.Key("downloaded"), iconRowDownloaded, rowActsSize, p.accent.Alpha(0.85), "本地已有"))
-				done.Tooltip("本地已有，从你的文件播放")
+				done.Tooltip("本地已有，点击在文件夹中显示")
+				if done.Clicked() {
+					mygo.Shell.ShowItemInFolder(file)
+				}
 			} else if b := menu(iconButton(c.Key("download"), iconRowDownload, rowActsSize, ink, "下载")).Tooltip("下载"); b.Clicked() {
 				a.startDownload(song)
 			}
@@ -106,6 +111,15 @@ func (a *app) rowActs(c *ui.Context, row ui.Element, tr *netease.Track, pid int6
 			a.menuBelow(more, false, a.songActions(&song, pid), a.songHead(&song))
 		}
 	})
+}
+
+// ownFileOf is the listener's own file of tr: the file a song of the local
+// music page is, or the one a playlist's song plays from (localFileFor).
+func (a *app) ownFileOf(tr *netease.Track) string {
+	if tr.LocalPath != "" {
+		return tr.LocalPath
+	}
+	return a.localFileFor(*tr)
 }
 
 // downloadedSong reports whether tr is downloaded, its file in the

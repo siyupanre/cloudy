@@ -107,12 +107,8 @@ func textOf(b []byte, enc byte) string {
 	case 2:
 		return decodeUTF16(b, false)
 	case 0:
-		// Latin-1.
-		r := make([]rune, len(b))
-		for i, c := range b {
-			r[i] = rune(c)
-		}
-		return strings.TrimRight(string(r), "\x00")
+		// Latin-1, or the system's code page (legacy.go).
+		return legacyText(b)
 	default:
 		return strings.TrimRight(string(b), "\x00")
 	}

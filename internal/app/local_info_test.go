@@ -26,7 +26,8 @@ func TestMatchFileByHand(t *testing.T) {
 		Album: netease.Album{ID: 2, Name: "ALL ABOUT POP", PicURL: "https://p1.music.126.net/x.jpg"}, Duration: 256000}
 	a.setLocalMatch(a.lib.items[0], song)
 	tr := a.lib.tracks[0]
-	if tr.ID != 77 || tr.Name != "夏日之恋" || tr.Album.PicURL != song.Album.PicURL || tr.LocalPath != path || tr.ArtistNames() != "Shiggy Jr." {
+	// Named only by its file's name, it takes NetEase's title.
+	if tr.ID != 77 || tr.Name != "サマータイムラブ" || tr.Album.PicURL != song.Album.PicURL || tr.LocalPath != path || tr.ArtistNames() != "Shiggy Jr." {
 		t.Fatalf("matched: %+v", tr)
 	}
 	if got := a.localFileFor(song); got != path {

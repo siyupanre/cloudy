@@ -270,7 +270,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 		info, statErr := os.Stat(path)
 		// Another app wrote its tags since it was read: read again (#347).
 		changed := ok && statErr == nil && !it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())
-		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped {
+		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) {
 			// The index says all there is: the file need not be read.
 			seen[key] = true
 			it.Path = path

@@ -322,7 +322,10 @@ func readID3v1(r io.ReaderAt, size int64, s *Song) {
 		return
 	}
 	clean := func(b []byte) string {
-		return strings.TrimSpace(strings.TrimRight(string(b), "\x00"))
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			b = b[:i]
+		}
+		return strings.TrimSpace(legacyText(b))
 	}
 	s.Title = first(s.Title, clean(b[3:33]))
 	s.Artist = first(s.Artist, clean(b[33:63]))
@@ -343,7 +346,8 @@ func id3Text(b []byte) string {
 	case 3:
 		return strings.TrimRight(string(b), "\x00")
 	default:
-		return strings.TrimRight(string(b), "\x00")
+		// "Latin-1", which is often GBK (legacy.go).
+		return legacyText(b)
 	}
 }
 

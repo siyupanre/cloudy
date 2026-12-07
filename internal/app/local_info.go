@@ -49,6 +49,11 @@ func (a *app) libTrack(it download.Item) netease.Track {
 	if tr.ID <= 0 {
 		if e, ok := a.localMatchOf(it.Path, it.Size); ok && e.Song != nil {
 			tr = matchedFile(tr, e.Song.track(e.ID))
+			if namedByFile(it) {
+				// Its title and artist were only its file's name, maybe the
+				// wrong way round: NetEase's say what it is.
+				tr.Name, tr.Artists = e.Song.Name, e.Song.Artists
+			}
 		}
 	}
 	tr.LocalPath, tr.Privilege, tr.Fee, tr.ProgramID, tr.Reason = it.Path, nil, 0, 0, ""

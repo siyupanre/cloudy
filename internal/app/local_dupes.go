@@ -1,9 +1,12 @@
 package app
 
 import (
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,11 +23,62 @@ import (
 // as one NetEase song. Nothing is deleted: the listener is shown the files,
 // to copy their names and look in their folders.
 
-// localDupes is the dialog of what was found, as it was opened.
+// localDupes is the dialog of what was found, as it was opened: the groups
+// to look at, and those the listener said are not one song (不是重复),
+// which stay out until a file joins or leaves them.
 type localDupes struct {
-	open   bool
-	groups []dupGroup
-	scroll ui.ScrollState
+	open        bool
+	groups      []dupGroup
+	ignored     []dupGroup
+	showIgnored bool
+	scroll      ui.ScrollState
+}
+
+// dupKey names a group by its files: what 不是重复 keeps.
+func dupKey(g dupGroup) string {
+	keys := make([]string, len(g.items))
+	for i, it := range g.items {
+		keys[i] = downloadPathKey(it.Path)
+	}
+	sort.Strings(keys)
+	sum := sha1.Sum([]byte(strings.Join(keys, "\n")))
+	return hex.EncodeToString(sum[:10])
+}
+
+// ignoreDupes keeps, or takes back, that the files of g are not one song.
+func (a *app) ignoreDupes(g dupGroup, ignore bool) {
+	key := dupKey(g)
+	a.settings.DupesIgnored = slices.DeleteFunc(a.settings.DupesIgnored, func(k string) bool { return k == key })
+	d := &a.dupes
+	same := func(o dupGroup) bool { return dupKey(o) == key }
+	if ignore {
+		a.settings.DupesIgnored = append(a.settings.DupesIgnored, key)
+		if n := len(a.settings.DupesIgnored); n > 1000 {
+			a.settings.DupesIgnored = a.settings.DupesIgnored[n-1000:]
+		}
+		d.groups = slices.DeleteFunc(d.groups, same)
+		d.ignored = append(d.ignored, g)
+		a.toast = "已忽略：" + g.title
+	} else {
+		d.ignored = slices.DeleteFunc(d.ignored, same)
+		d.groups = append(d.groups, g)
+		sortDupGroups(d.groups)
+		a.toast = "已恢复：" + g.title
+	}
+	if len(d.ignored) == 0 {
+		d.showIgnored = false
+	}
+	a.changed()
+}
+
+// sortDupGroups puts groups in the order of their titles.
+func sortDupGroups(groups []dupGroup) {
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].title != groups[j].title {
+			return groups[i].title < groups[j].title
+		}
+		return groups[i].items[0].Path < groups[j].items[0].Path
+	})
 }
 
 // dupGroup is files that may be one song.
@@ -32,6 +86,9 @@ type dupGroup struct {
 	title, artist string
 	items         []download.Item
 }
+
+// dupSlack is how far apart, in ms, files may run and be one song.
+const dupSlack = 70 * 1000
 
 // copyMark is what ends the name of a copy: (1), （2）, [3], - 副本, - Copy.
 var copyMark = regexp.MustCompile(`(?i)(\s*[\(（\[]\s*\d{1,3}\s*[\)）\]]|\s*-\s*(副本|copy)(\s*[\(（]\d{1,3}[\)）])?)+$`)
@@ -59,13 +116,21 @@ func findLocalDuplicates(items []download.Item, idOf func(download.Item) int64) 
 		}
 		return i
 	}
-	first := map[string]int{}
+	// Files of a key are one song only as long as each other, near
+	// enough: a minute and more apart, they are other recordings, as a
+	// live or an extended one, or another song of the name.
+	near := func(i, j int) bool {
+		di, dj := items[i].Track.Duration, items[j].Track.Duration
+		return di <= 0 || dj <= 0 || max(di-dj, dj-di) < dupSlack
+	}
+	byKey := map[string][]int{}
 	join := func(key string, i int) {
-		if j, ok := first[key]; ok {
-			parent[find(i)] = find(j)
-		} else {
-			first[key] = i
+		for _, j := range byKey[key] {
+			if near(i, j) {
+				parent[find(i)] = find(j)
+			}
 		}
+		byKey[key] = append(byKey[key], i)
 	}
 	for i, it := range items {
 		// Each way its name may be read: a file's name may be "title -
@@ -106,12 +171,7 @@ func findLocalDuplicates(items []download.Item, idOf func(download.Item) int64) 
 		g.artist = g.items[0].Track.ArtistNames()
 		groups = append(groups, g)
 	}
-	sort.Slice(groups, func(i, j int) bool {
-		if groups[i].title != groups[j].title {
-			return groups[i].title < groups[j].title
-		}
-		return groups[i].items[0].Path < groups[j].items[0].Path
-	})
+	sortDupGroups(groups)
 	return groups
 }
 
@@ -124,11 +184,23 @@ func (a *app) openDupes() {
 		}
 		return a.localMatchFor(it.Path, it.Size)
 	})
+	ignored := map[string]bool{}
+	for _, k := range a.settings.DupesIgnored {
+		ignored[k] = true
+	}
+	d := localDupes{open: true}
+	for _, g := range groups {
+		if ignored[dupKey(g)] {
+			d.ignored = append(d.ignored, g)
+		} else {
+			d.groups = append(d.groups, g)
+		}
+	}
 	if len(groups) == 0 {
 		a.say("dupes", "没有发现疑似重复的歌曲")
 		return
 	}
-	a.dupes = localDupes{open: true, groups: groups}
+	a.dupes = d
 	a.redraw()
 }
 
@@ -174,15 +246,32 @@ func (a *app) dupesDialog(c *ui.Context) {
 		panel.Width(min(680, w-80)).Height(min(680, h-56)).TextColor(ink.text)
 		a.dialogPane(panel, 26, false)
 		panel.Children(func() {
+			list := d.groups
+			if d.showIgnored {
+				list = d.ignored
+			}
 			files := 0
-			for _, g := range d.groups {
+			for _, g := range list {
 				files += len(g.items)
 			}
-			dialogHeader(c, ink, "疑似重复的歌曲", fmt.Sprintf("%d 组，共 %d 个文件", len(d.groups), files), func() { d.open = false })
-			ui.Text(c, "歌名和第一位歌手相同（忽略文件名末尾的 (1)、(2)、副本），或者对应同一首网易云歌曲的文件。点文件可复制文件名，再到文件夹里搜索；Cloudy 不会删除任何文件。").
-				FontSize(12).TextColor(ink.muted).Margin(0, 28, 10, 28)
+			sub := fmt.Sprintf("%d 组，共 %d 个文件", len(list), files)
+			title := "疑似重复的歌曲"
+			if d.showIgnored {
+				title = "已忽略的"
+			} else if len(d.ignored) > 0 {
+				sub += fmt.Sprintf("（另有 %d 组已忽略）", len(d.ignored))
+			}
+			dialogHeader(c, ink, title, sub, func() { d.open = false })
+			note := "歌名和第一位歌手相同（忽略文件名末尾的 (1)、(2)、副本），或者对应同一首网易云歌曲，且时长相差不到 70 秒的文件。点文件可复制文件名，再到文件夹里搜索；不是重复的，点“不是重复”以后就不再提示。Cloudy 不会删除任何文件。"
+			if d.showIgnored {
+				note = "你标为“不是重复”的组。点“恢复”重新提示；组里的文件有增减时也会重新提示。"
+			}
+			ui.Text(c, note).FontSize(12).TextColor(ink.muted).Margin(0, 28, 10, 28)
 			ui.Scroll(c.Key("dupes-list")).Grow(1).Shrink(1).TrackScroll(&d.scroll).Padding(0, 20, 4, 20).Children(func() {
-				for gi, g := range d.groups {
+				if len(list) == 0 {
+					ui.Text(c, "没有需要查看的疑似重复歌曲了").FontSize(13).TextColor(ink.faint).Margin(24, 0, 0, 10)
+				}
+				for gi, g := range list {
 					head := g.title
 					if g.artist != "" {
 						head += " - " + g.artist
@@ -192,6 +281,14 @@ func (a *app) dupesDialog(c *ui.Context) {
 						if iconButton(c.Key(fmt.Sprintf("copy-title-%d", gi)), iconCopy, 14, ink.muted, "复制歌名").Clicked() {
 							copyText(g.title)
 							a.toast = "已复制歌名：" + g.title
+						}
+						label := "不是重复"
+						if d.showIgnored {
+							label = "恢复"
+						}
+						if settingButton(c.Key(fmt.Sprintf("ignore-%d", gi)), ink, label, nil, false, false).Clicked() {
+							ignore := !d.showIgnored
+							a.post(func() { a.ignoreDupes(g, ignore) }) // not while the list is drawn
 						}
 					})
 					for fi, it := range g.items {
@@ -217,15 +314,25 @@ func (a *app) dupesDialog(c *ui.Context) {
 							}
 						})
 					}
-					if gi < len(d.groups)-1 {
+					if gi < len(list)-1 {
 						ui.Box(c.Key(fmt.Sprintf("g%d-line", gi))).Height(1).Background(ink.line).Margin(8, 10, 8, 10)
 					}
 				}
 			})
 			dialogFooter(c, func() {
-				if settingButton(c.Key("dupes-copy"), ink, "复制全部列表", iconCopy, false, false).Clicked() {
-					copyText(dupesText(d.groups))
-					a.toast = "已复制全部疑似重复的歌曲"
+				if settingButton(c.Key("dupes-copy"), ink, "复制全部列表", iconCopy, len(list) == 0, false).Clicked() {
+					copyText(dupesText(list))
+					a.toast = "已复制全部列表"
+				}
+				switch {
+				case d.showIgnored:
+					if settingButton(c.Key("dupes-back"), ink, "返回", nil, false, false).Clicked() {
+						d.showIgnored, d.scroll = false, ui.ScrollState{}
+					}
+				case len(d.ignored) > 0:
+					if settingButton(c.Key("dupes-ignored"), ink, fmt.Sprintf("已忽略 %d 组", len(d.ignored)), nil, false, false).Clicked() {
+						d.showIgnored, d.scroll = true, ui.ScrollState{}
+					}
 				}
 				ui.Spacer(c)
 				if primaryButton(c.Key("dupes-done"), "完成", iconCheck, a.pal, false).Clicked() {

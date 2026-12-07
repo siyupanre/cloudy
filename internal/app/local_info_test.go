@@ -134,3 +134,48 @@ func TestFindLocalDuplicates(t *testing.T) {
 		t.Errorf("text:\n%s", text)
 	}
 }
+
+// Files a minute and more apart are not one song, though named alike; a
+// group the listener said is not one song is left out next time, until a
+// file joins it.
+func TestDuplicatesApartAndIgnored(t *testing.T) {
+	item := func(path string, secs int64) download.Item {
+		return download.Item{Path: path, Track: netease.Track{ID: downloadFileID(path), Name: "歌", Artists: []netease.Artist{{Name: "甲"}}, Duration: secs * 1000}}
+	}
+	none := func(download.Item) int64 { return 0 }
+	short, near, long := item(`D:\a\歌.mp3`, 200), item(`D:\b\歌.flac`, 230), item(`D:\c\歌 (Live).mp3`, 300)
+	groups := findLocalDuplicates([]download.Item{short, long}, none)
+	if len(groups) != 0 {
+		t.Errorf("100 s apart: %+v", groups)
+	}
+	groups = findLocalDuplicates([]download.Item{short, near, long}, none)
+	if len(groups) != 1 || len(groups[0].items) != 2 {
+		t.Fatalf("30 s apart: %+v", groups)
+	}
+
+	a := newTestApp()
+	a.lmatch.loaded, a.lmatch.found = true, map[string]localMatchEntry{}
+	a.lib.items = []download.Item{short, near}
+	a.openDupes()
+	if !a.dupes.open || len(a.dupes.groups) != 1 {
+		t.Fatalf("found: %+v", a.dupes)
+	}
+	a.ignoreDupes(a.dupes.groups[0], true)
+	if len(a.dupes.groups) != 0 || len(a.dupes.ignored) != 1 || len(a.settings.DupesIgnored) != 1 {
+		t.Fatalf("ignored: %+v %v", a.dupes, a.settings.DupesIgnored)
+	}
+	a.openDupes()
+	if len(a.dupes.groups) != 0 || len(a.dupes.ignored) != 1 {
+		t.Errorf("opened again: %+v", a.dupes)
+	}
+	a.lib.items = append(a.lib.items, item(`D:\d\歌.m4a`, 201))
+	a.openDupes()
+	if len(a.dupes.groups) != 1 || len(a.dupes.groups[0].items) != 3 {
+		t.Errorf("a file joined: %+v", a.dupes)
+	}
+	a.ignoreDupes(a.dupes.groups[0], true)
+	a.ignoreDupes(a.dupes.ignored[0], false)
+	if len(a.dupes.groups) != 1 || len(a.settings.DupesIgnored) != 1 {
+		t.Errorf("restored: %+v %v", a.dupes, a.settings.DupesIgnored)
+	}
+}

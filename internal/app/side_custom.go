@@ -138,8 +138,7 @@ func (a *app) sideReorder(shown []string) {
 }
 
 // sideList lists the sidebar's entries and groups as the settings have
-// them; the search results, while there are some, after the entries before
-// the first group.
+// them; the search results, while there are some, before them all (fork).
 func (a *app) sideList(c *ui.Context) {
 	searched := false
 	search := func() {
@@ -148,6 +147,7 @@ func (a *app) sideList(c *ui.Context) {
 		}
 		searched = true
 	}
+	search() // fork: at the very top, above 为你推荐
 	for _, id := range a.settings.sideOrder() {
 		if !a.settings.sideOn(id) {
 			continue

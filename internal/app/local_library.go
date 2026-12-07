@@ -46,14 +46,39 @@ func (a *app) libraryStore() download.Store {
 	return download.Store{Path: a.lib.index}
 }
 
-// libraryArt is where the covers of the library's files are kept.
+// libraryArt is where the covers of the library's files are kept: with the
+// user data, not the cache, which cleaning it, Cloudy's or another app's,
+// took and left the list grey (fork, coverArtDir).
 func (a *app) libraryArt() string {
 	if a.lib.artDir == "" {
-		if cache, err := mygo.App.Path(mygo.PathCache); err == nil {
-			a.lib.artDir = filepath.Join(cache, "local-covers")
-		}
+		a.lib.artDir = coverArtDir("local-covers")
 	}
 	return a.lib.artDir
+}
+
+// coverArtDir is the folder name of the user data directory covers taken
+// out of files are kept in, "" without one.
+func coverArtDir(name string) string {
+	dir, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, name)
+}
+
+// coverGone reports whether tr's cover is a file that is no longer there,
+// or one in the cache, where they were kept before coverArtDir: its file is
+// read again, for the cover in it.
+func coverGone(tr netease.Track) bool {
+	pic := tr.Album.PicURL
+	if pic == "" || strings.Contains(pic, "://") || !filepath.IsAbs(pic) {
+		return false
+	}
+	if cache, err := mygo.App.Path(mygo.PathCache); err == nil && strings.HasPrefix(downloadPathKey(pic), downloadPathKey(cache)) {
+		return true
+	}
+	_, err := os.Stat(pic)
+	return err != nil
 }
 
 // loadLibrary shows what the index knew, and reads the folders again, away
@@ -163,7 +188,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) {
+		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) && !coverGone(it.Track) {
 			it.Path = path
 			out = append(out, it)
 			continue

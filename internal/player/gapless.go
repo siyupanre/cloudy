@@ -186,8 +186,12 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 			// Lyrics found of another song or version are left out:
 			// their words and NetEase's translations would not agree (#221).
 			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
-				show(lyrics.KeepTranslations(more, lines), true)
+				lines = lyrics.KeepTranslations(more, lines)
+				show(lines, true)
 			}
+		}
+		if LyricsShown != nil && t.LocalPath != "" && len(lines) > 0 {
+			LyricsShown(t, lines)
 		}
 	}()
 }
@@ -235,6 +239,14 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 				return lines, nil
 			}
 		}
+		// Lyrics saved of it before, in the listener's lyrics folder (fork).
+		if path := SavedLyricsPath(t.LocalPath); path != "" {
+			if b, e := os.ReadFile(path); e == nil {
+				if lines := lyrics.FromText(string(b)); len(lines) > 0 {
+					return lines, nil
+				}
+			}
+		}
 		// Lyrics a tagging app wrote into the file itself.
 		if lines := lyrics.FromText(local.LyricsOf(t.LocalPath)); len(lines) > 0 {
 			return lines, nil
@@ -242,6 +254,29 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 	}
 	return nil, err
 }
+
+// LyricsFolder, if set, is the folder the lyrics of the listener's own
+// files are saved in, each as an .lrc named as its file (fork): read when
+// neither NetEase, nor a file beside it, has any; "" for none.
+var LyricsFolder func() string
+
+// SavedLyricsPath is where the lyrics of the file at path are saved in
+// LyricsFolder, "" without one.
+func SavedLyricsPath(path string) string {
+	if LyricsFolder == nil || path == "" {
+		return ""
+	}
+	dir := LyricsFolder()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))+".lrc")
+}
+
+// LyricsShown, if set, is told the lyrics a file of the listener's own, t,
+// showed as it played, wherever they came from: the app saves those that
+// came over the network in LyricsFolder (fork). Off the main thread.
+var LyricsShown func(t netease.Track, lines []lyrics.Line)
 
 // OwnLyrics, if set, returns the lyrics the listener chose for t, an .lrc
 // file of their own (1.4.0): they go before any other, and are not swapped

@@ -155,9 +155,7 @@ func (a *app) loadDownloads(scan bool) {
 		return
 	}
 	if a.dl.artDir == "" {
-		if cache, e := mygo.App.Path(mygo.PathCache); e == nil {
-			a.dl.artDir = filepath.Join(cache, "download-covers")
-		}
+		a.dl.artDir = coverArtDir("download-covers") // fork: not the cache
 	}
 	a.dl.err = ""
 	store := a.downloadStore()
@@ -270,7 +268,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 		info, statErr := os.Stat(path)
 		// Another app wrote its tags since it was read: read again (#347).
 		changed := ok && statErr == nil && !it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())
-		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) {
+		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) && !coverGone(it.Track) {
 			// The index says all there is: the file need not be read.
 			seen[key] = true
 			it.Path = path
@@ -292,7 +290,12 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 				it.Tagged = s.NeteaseID > 0
 			default:
 				it.Path = path
+				gone := coverGone(it.Track)
 				it.Track = downloadDetails(it.Track, *s)
+				if gone {
+					// Its cover, taken out of it again (fork, coverGone).
+					it.Track.Album.PicURL = downloadCover(*s, artDir)
+				}
 				if it.Track.ID <= 0 && s.NeteaseID > 0 {
 					// NetEase's own app says which song it is.
 					it.Track.ID = s.NeteaseID
@@ -717,11 +720,9 @@ func downloadCover(s local.Song, dir string) string {
 		return ""
 	}
 	if dir == "" {
-		cache, err := mygo.App.Path(mygo.PathCache)
-		if err != nil {
+		if dir = coverArtDir("download-covers"); dir == "" { // fork: not the cache
 			return ""
 		}
-		dir = filepath.Join(cache, "download-covers")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return ""

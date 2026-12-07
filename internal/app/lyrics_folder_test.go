@@ -1,0 +1,67 @@
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"netease-music-mygo/internal/download"
+	"netease-music-mygo/internal/lyrics"
+	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/player"
+)
+
+// Lyrics a file of the local music showed are saved in the lyrics folder,
+// named as the file, and read back from there; a file with an .lrc of its
+// own beside it has nothing saved.
+func TestLyricsSavedInFolder(t *testing.T) {
+	defer func() { player.LyricsFolder, player.LyricsShown = nil, nil }()
+	music, folder := t.TempDir(), t.TempDir()
+	song := filepath.Join(music, "色彩 - 坂本真綾.mp3")
+	own := filepath.Join(music, "own.mp3")
+	for _, p := range []string{song, own, strings.TrimSuffix(own, ".mp3") + ".lrc"} {
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+	a := newTestApp()
+	a.settings.LyricsFolder = folder
+	a.useLyricsFolder()
+	a.lib.items = []download.Item{{Track: netease.Track{ID: -1}, Path: song}, {Track: netease.Track{ID: -2}, Path: own}}
+	lines := []lyrics.Line{{At: time.Second, Text: "一行", Translation: "a line"}, {At: 3 * time.Second, Text: "二行"}}
+	tr := netease.Track{ID: 30284543, Name: "色彩", LocalPath: song, Duration: 273000}
+	a.saveShownLyrics(tr, lines)
+	a.saveShownLyrics(netease.Track{ID: -2, LocalPath: own, Duration: 5000}, lines)
+	saved := filepath.Join(folder, "色彩 - 坂本真綾.lrc")
+	var b []byte
+	for i := 0; i < 100; i++ {
+		if b, _ = os.ReadFile(saved); len(b) > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(string(b), "一行") || !strings.Contains(string(b), "a line") {
+		t.Fatalf("saved: %q", b)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(folder, "own.lrc")); err == nil {
+		t.Error("saved lyrics of a file with its own .lrc")
+	}
+	if got, _ := player.FetchLyrics(netease.Track{ID: -1, LocalPath: song}, nil); len(got) < 2 || got[0].Text != "一行" {
+		t.Errorf("read back: %+v", got)
+	}
+}
+
+// A cover taken out of a file, whose file is gone, is read again; one at
+// NetEase, or still there, is not.
+func TestCoverGone(t *testing.T) {
+	there := filepath.Join(t.TempDir(), "c.jpg")
+	os.WriteFile(there, []byte("x"), 0o644)
+	cover := func(pic string) netease.Track { return netease.Track{Album: netease.Album{PicURL: pic}} }
+	if coverGone(cover("")) || coverGone(cover("https://p1.music.126.net/x.jpg")) || coverGone(cover(there)) {
+		t.Error("a cover that is there")
+	}
+	if !coverGone(cover(filepath.Join(t.TempDir(), "gone.jpg"))) {
+		t.Error("a cover that is gone")
+	}
+}

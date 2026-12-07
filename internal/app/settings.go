@@ -377,6 +377,11 @@ type settings struct {
 	// DupesIgnored are the groups of 查找重复歌曲 the listener said are not
 	// one song, by dupKey (local_dupes.go).
 	DupesIgnored []string `json:"dupesIgnored,omitempty"`
+	// LyricsFolder is where the lyrics of local files are saved, "" for
+	// Cloudy 歌词 beside the downloads; LyricsNoSave turns saving off
+	// (lyrics_folder.go).
+	LyricsFolder string `json:"lyricsFolder,omitempty"`
+	LyricsNoSave bool   `json:"lyricsNoSave,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
 	SearchHistory []string `json:"searchHistory,omitempty"`
 	// RecognizeMic has songs recognized (听歌识曲) from the microphone rather

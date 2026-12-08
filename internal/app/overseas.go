@@ -119,7 +119,7 @@ func unlockFailure(err error) string {
 		return "网页版不认当前的登录，重新登录一次再试"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "等太久了，网络可能不太好"
-	case strings.Contains(err.Error(), "closed at once"):
+	case strings.Contains(err.Error(), "closed at once"), strings.Contains(err.Error(), "did not tell its DevTools port"):
 		return "后台浏览器被占用，关掉多余的 Edge 窗口后再试"
 	}
 	return err.Error()

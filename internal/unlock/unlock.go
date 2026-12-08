@@ -154,24 +154,24 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
-	defer cancel()
-
 	// The browser, out of sight, telling its DevTools port in the profile.
 	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
 		return nil, err
 	}
 	dropSpares(o.ProfileDir)
+	// Starting it has a time of its own, each try (portWait), so that a
+	// browser that hangs gets to the next try too; the page's time
+	// (o.Timeout) starts once it runs (fork).
 	b, err := launch(ctx, browser, o)
-	if errors.Is(err, errProfileInUse) {
+	if notStarted(err) {
 		// A browser left running on the profile, by an app that quit
 		// halfway: it goes, and the browser starts again.
 		logf("%v: ending what held the profile", err)
-		n := endStale(o.ProfileDir)
+		n := endStale(browser, o.ProfileDir)
 		logf("ended %d process(es) on it", n)
 		b, err = launch(ctx, browser, o)
 	}
-	if errors.Is(err, errProfileInUse) {
+	if notStarted(err) {
 		// Held still, by what could not be ended or found (the user's
 		// recordings, build-16: three refreshes in a row failed so): a
 		// profile of its own for this time, which nothing else can hold,
@@ -188,6 +188,8 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
+	defer cancel()
 	cmd, exited, port, path := b.cmd, b.exited, b.port, b.path
 	defer b.release()
 	defer func() {
@@ -223,6 +225,20 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 // errProfileInUse is a browser that closed as soon as it started: another,
 // on the same profile, took what it was to open.
 var errProfileInUse = errors.New("unlock: the browser closed at once (is the profile open elsewhere?)")
+
+// errStuck is a browser still running portWait on, its DevTools port
+// untold: stuck on the profile, or on a window it shows out of sight
+// (fork).
+var errStuck = errors.New("unlock: the browser did not tell its DevTools port")
+
+// portWait is how long one try at starting the browser waits for its port.
+const portWait = 15 * time.Second
+
+// notStarted is a try at starting the browser that another may mend: on
+// the profile freed, or on a spare one.
+func notStarted(err error) bool {
+	return errors.Is(err, errProfileInUse) || errors.Is(err, errStuck)
+}
 
 // launched is the browser started, and its DevTools.
 type launched struct {
@@ -261,13 +277,19 @@ func launch(ctx context.Context, browser string, o Options) (*launched, error) {
 		close(r.exited)
 	}()
 	started := time.Now()
-	port, path, err := waitPortFile(ctx, portFile, r.exited, relaunchWait)
+	tryCtx, done := context.WithTimeout(ctx, portWait)
+	port, path, err := waitPortFile(tryCtx, portFile, r.exited, relaunchWait)
+	done()
 	if err != nil {
 		cmd.Process.Kill()
 		<-r.exited
-		r.release()
-		if errors.Is(err, errProfileInUse) {
-			err = fmt.Errorf("%w (exit code %d, after %v)", err, cmd.ProcessState.ExitCode(), time.Since(started).Round(100*time.Millisecond))
+		r.release() // and what it handed over to, in the job too
+		took := time.Since(started).Round(100 * time.Millisecond)
+		switch {
+		case errors.Is(err, errProfileInUse):
+			err = fmt.Errorf("%w (exit code %d, after %v)", err, cmd.ProcessState.ExitCode(), took)
+		case ctx.Err() == nil:
+			err = fmt.Errorf("%w (in %v)", errStuck, took)
 		}
 		return nil, err
 	}

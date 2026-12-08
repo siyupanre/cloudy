@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -51,15 +52,18 @@ func bindToApp(cmd *exec.Cmd) (release func()) {
 }
 
 // endStale ends the browsers still running on the profile dir, as one an
-// earlier version left behind: their command lines name it. It waits for
-// them to be gone and returns how many there were. PowerShell's own
-// command line names the dir too: it is not one of them (fork).
-func endStale(dir string) int {
+// earlier version left behind, and waits for them to be gone, returning
+// how many there were. Only browsers are ended, of the name browser has,
+// and only those started on the profile: their command lines tell it as
+// --user-data-dir (fork; not every command line naming the dir, as
+// PowerShell's own does).
+func endStale(browser, dir string) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
-	quoted := strings.ReplaceAll(dir, "'", "''")
-	script := "$p = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and " +
-		"$_.CommandLine.IndexOf('" + quoted + "', [StringComparison]::OrdinalIgnoreCase) -ge 0 }); " +
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	script := "$p = @(Get-CimInstance Win32_Process | " +
+		"Where-Object { $_.ProcessId -ne $PID -and $_.Name -eq " + quote(filepath.Base(browser)) + " -and $_.CommandLine -and " +
+		"$_.CommandLine.IndexOf(" + quote("--user-data-dir="+dir) + ", [StringComparison]::OrdinalIgnoreCase) -ge 0 }); " +
 		"$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
 		"$p | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 5 -ErrorAction SilentlyContinue }; " +
 		"$p.Count"

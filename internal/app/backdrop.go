@@ -373,6 +373,11 @@ var silkPointerAt = func(a *app, r ui.Rect) (x, y float32, in bool) {
 // step moves the drift and the pulse on to now, and reports whether
 // either still moves.
 func (bd *backdropCache) step(now time.Time, playing bool, lv [player.Bands]float32, live bool) bool {
+	if now.Before(bd.last) {
+		// A frame stamped before the last one stepped: the drift stays,
+		// not going back (fork).
+		now = bd.last
+	}
 	dt := now.Sub(bd.last).Seconds()
 	if bd.last.IsZero() || dt > 0.2 {
 		dt = 1.0 / 30

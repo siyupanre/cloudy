@@ -49,6 +49,10 @@ type route struct {
 // app is the state both windows show. Everything in it is read and changed
 // on the main thread: by the views, and by goroutines through post.
 type app struct {
+	// scrobbleStart is the song whose start NetEase was told, for its end
+	// to follow (scrobble.go); zero when none.
+	scrobbleStart netease.ScrobblePlay
+
 	savingCover bool // a cover fetch or save dialog is already in progress
 
 	// automation is the socket tools on this computer operate the app
@@ -237,6 +241,7 @@ type app struct {
 	lyricWheel   float32   // the wheel over a lyric value, short of a step
 	lyricWheelAt time.Time // when it last turned, its value not kept yet
 	lyricAt      int
+	lyricDots    lyricDots // the dots through a break in the lyrics (#428)
 	lyricTrack   int64
 	// lyricClock follows where the music is as the line sung is lit, and
 	// sweepLaid are the lines lit so laid out to be, the latest first:
@@ -583,6 +588,7 @@ func Run() error {
 			a.syncThumbs()
 			a.syncPresence()
 			a.togetherNoteLocal()
+			a.scrobbleStarted()
 			// 暂停后的桌面歌词已停止定时刷新，恢复播放时需唤醒其他窗口。
 			a.redraw()
 		}

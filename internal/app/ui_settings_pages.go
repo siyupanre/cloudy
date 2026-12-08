@@ -756,6 +756,11 @@ type npPreview struct {
 	// (previewPinned).
 	top    float32
 	placed bool
+	// flip has the frames showing the preview show its canvas by turns at
+	// the full alpha and a step below it (staleShown), and drift is the
+	// time it last painted, which only goes on (fork).
+	flip  bool
+	drift float32
 }
 
 type previewBackdrop struct {
@@ -819,6 +824,11 @@ func (a *app) nowPlayingPreview(c *ui.Context, pinned bool) {
 			pv.start = now
 		}
 		drift := float32(now.Sub(pv.start).Seconds())
+		if drift < pv.drift {
+			// A frame stamped before the last one painted (fork).
+			drift = pv.drift
+		}
+		pv.drift = drift
 		if still {
 			drift = 6.4
 		}
@@ -847,7 +857,13 @@ func (a *app) nowPlayingPreview(c *ui.Context, pinned bool) {
 		}
 		if backdrop.moving {
 			p.After(backdropFrame)
+			pv.flip = !pv.flip
 		}
+		// Shown here rather than by an Image under it, so that every frame
+		// painting the preview shows it anew (staleShown).
+		p.Clip(r, 20, func() {
+			p.ImageRegion(pv.canvas.Bitmap(), ui.Rect{}, r, ui.ImageOptions{Tint: staleShown(white, pv.flip)})
+		})
 	})
 	glow := float32(0)
 	if s.NpLight {
@@ -858,9 +874,6 @@ func (a *app) nowPlayingPreview(c *ui.Context, pinned bool) {
 		scale = 1
 	}
 	box.Children(func() {
-		if pv.canvas != nil {
-			ui.Image(c, pv.canvas.Bitmap()).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Radius(20)
-		}
 		ui.Row(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Padding(0, 36).Gap(32).AlignItems(ui.Center).Children(func() {
 			ui.Column(c).Width(132).Shrink(0).Gap(10).Children(func() {
 				ui.Box(c).Size(104, 104).Radius(14).Background(cover.Mix(white, 0.3)).Center().

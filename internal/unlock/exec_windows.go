@@ -3,6 +3,7 @@ package unlock
 import (
 	"context"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -50,14 +51,25 @@ func bindToApp(cmd *exec.Cmd) (release func()) {
 }
 
 // endStale ends the browsers still running on the profile dir, as one an
-// earlier version left behind: their command lines name it.
-func endStale(dir string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+// earlier version left behind: their command lines name it. It waits for
+// them to be gone and returns how many there were. PowerShell's own
+// command line names the dir too: it is not one of them (fork).
+func endStale(dir string) int {
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	quoted := strings.ReplaceAll(dir, "'", "''")
-	script := "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('" + quoted + "') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+	script := "$p = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and " +
+		"$_.CommandLine.IndexOf('" + quoted + "', [StringComparison]::OrdinalIgnoreCase) -ge 0 }); " +
+		"$p | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+		"$p | ForEach-Object { Wait-Process -Id $_.ProcessId -Timeout 5 -ErrorAction SilentlyContinue }; " +
+		"$p.Count"
 	cmd := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
 	hideWindow(cmd)
-	cmd.Run()
-	time.Sleep(time.Second) // for the profile's lock to go with them
+	out, _ := cmd.Output()
+	n, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		n = -1
+	}
+	time.Sleep(500 * time.Millisecond) // for the profile's lock to go with them
+	return n
 }

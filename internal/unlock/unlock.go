@@ -161,13 +161,29 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	if err := os.MkdirAll(o.ProfileDir, 0o700); err != nil {
 		return nil, err
 	}
+	dropSpares(o.ProfileDir)
 	b, err := launch(ctx, browser, o)
 	if errors.Is(err, errProfileInUse) {
 		// A browser left running on the profile, by an app that quit
 		// halfway: it goes, and the browser starts again.
-		logf("the profile was in use: ending what held it")
-		endStale(o.ProfileDir)
+		logf("%v: ending what held the profile", err)
+		n := endStale(o.ProfileDir)
+		logf("ended %d process(es) on it", n)
 		b, err = launch(ctx, browser, o)
+	}
+	if errors.Is(err, errProfileInUse) {
+		// Held still, by what could not be ended or found (the user's
+		// recordings, build-16: three refreshes in a row failed so): a
+		// profile of its own for this time, which nothing else can hold,
+		// gone once it is done (fork).
+		logf("%v: using a spare profile", err)
+		spare, serr := os.MkdirTemp(filepath.Dir(o.ProfileDir), spareGlob)
+		if serr == nil {
+			defer os.RemoveAll(spare) // after the browser went: deferred first, run last
+			so := o
+			so.ProfileDir = spare
+			b, err = launch(ctx, browser, so)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -244,18 +260,43 @@ func launch(ctx context.Context, browser string, o Options) (*launched, error) {
 		cmd.Wait()
 		close(r.exited)
 	}()
-	port, path, err := waitPortFile(ctx, portFile, r.exited)
+	started := time.Now()
+	port, path, err := waitPortFile(ctx, portFile, r.exited, relaunchWait)
 	if err != nil {
 		cmd.Process.Kill()
 		<-r.exited
 		r.release()
+		if errors.Is(err, errProfileInUse) {
+			err = fmt.Errorf("%w (exit code %d, after %v)", err, cmd.ProcessState.ExitCode(), time.Since(started).Round(100*time.Millisecond))
+		}
 		return nil, err
 	}
 	r.port, r.path = port, path
 	return r, nil
 }
 
-func waitPortFile(ctx context.Context, file string, exited <-chan struct{}) (port, path string, err error) {
+// relaunchWait is how long, once the browser started closed again, its
+// DevTools port is still waited for: Edge, updated meanwhile or handing
+// over to a process of its own, can close the one started and go on in
+// another, which tells the port in its place (fork).
+const relaunchWait = 6 * time.Second
+
+// spareGlob names the spare profiles, beside the profile (os.MkdirTemp).
+const spareGlob = "unlock-spare-*"
+
+// dropSpares removes the spare profiles that earlier refreshes could not,
+// their browser holding files of them still as they ended.
+func dropSpares(profile string) {
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(profile), spareGlob))
+	for _, d := range old {
+		os.RemoveAll(d)
+	}
+}
+
+// waitPortFile waits for the DevTools port the browser tells in file,
+// still for grace once the process started (exited) closed.
+func waitPortFile(ctx context.Context, file string, exited <-chan struct{}, grace time.Duration) (port, path string, err error) {
+	var gone <-chan time.Time
 	for {
 		if b, err := os.ReadFile(file); err == nil {
 			lines := strings.Split(strings.TrimSpace(string(b)), "\n")
@@ -267,6 +308,9 @@ func waitPortFile(ctx context.Context, file string, exited <-chan struct{}) (por
 		}
 		select {
 		case <-exited:
+			exited = nil
+			gone = time.After(grace)
+		case <-gone:
 			return "", "", errProfileInUse
 		case <-ctx.Done():
 			return "", "", fmt.Errorf("unlock: the browser did not start: %w", ctx.Err())

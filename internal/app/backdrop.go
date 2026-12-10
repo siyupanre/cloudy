@@ -140,22 +140,6 @@ type backdropCache struct {
 	latentAt   time.Time
 	latentMesh *ui.Canvas
 	latentTune latentTune // the tune it was last painted to
-	flip       bool       // staleShown's turn (fork)
-}
-
-// staleShown returns tint, a step less opaque when flip: a canvas that
-// moves, shown by turns at the two, is drawn anew in every frame that
-// shows it, not only those it was painted in (fork). Drawing only what
-// changed, Windows' swap chain may show, in a frame where the canvas did
-// not change, what an older frame left in its buffer there: the bokeh,
-// painted at 30 frames a second, showed by turns what it was a moment ago
-// and long ago (the user's recordings, build-15 and build-16), until a new
-// song's fade drew the whole window again.
-func staleShown(tint ui.Color, flip bool) ui.Color {
-	if flip && tint.A > 1 {
-		tint.A--
-	}
-	return tint
 }
 
 // backdrop paints the backdrop behind Now Playing, still or fog.
@@ -299,12 +283,7 @@ func (a *app) backdrop(c *ui.Context, art *artwork, tint ui.Color, opacity float
 				}
 			})
 		}
-		shown := white.Alpha(opacity)
-		if moving {
-			bd.flip = !bd.flip
-			shown = staleShown(shown, bd.flip)
-		}
-		p.ImageRegion(bd.canvas.Bitmap(), ui.Rect{}, r, ui.ImageOptions{Tint: shown})
+		p.ImageRegion(bd.canvas.Bitmap(), ui.Rect{}, r, ui.ImageOptions{Tint: white.Alpha(opacity)})
 		if bd.before != nil {
 			if k := float32(now.Sub(bd.fadeAt)) / float32(backdropFade); k < 1 {
 				// Eased out, as it fades.

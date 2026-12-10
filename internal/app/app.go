@@ -310,6 +310,8 @@ type app struct {
 	deskWin, miniWin      *mygo.Window       // the windows that float, once opened
 	splashed              bool               // the record has come in, as the app started
 	splashAt              time.Time          // when it started to
+	appIconKey            string             // which icon the taskbar or Dock was given (syncAppIcon)
+	customIconAt          time.Time          // when the listener's own icon was last chosen, to read it again
 	miniScrub             scrubState         // the progress of the mini window
 	morph                 floatMorph         // the player on its way to or from it
 	deskBtn               ui.Rect            // the player bar's button of the desktop lyrics, while it shows
@@ -566,8 +568,8 @@ func Run() error {
 		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()
 		a.pl.Listened = func(t netease.Track, played time.Duration, ended bool) {
-			a.listened(t, played, ended)
-			a.keepListened(t, played, ended, time.Now())
+			told := a.listened(t, played, ended)
+			a.keepListened(t, played, ended, told, time.Now())
 			a.remember(t, played, ended)
 			if ended {
 				a.together.natural = true
@@ -682,6 +684,9 @@ func Run() error {
 		// A version that came out since the app last ran shows soon after
 		// it opens, and one a day after that, if the listener asks for it.
 		a.noteVersion(mygo.App.Version())
+		// A window restored in full screen (by a run that ended in it) is
+		// known to be, so that F11 takes it out.
+		a.npFull = a.win.IsFullScreen()
 		go a.autoCheckUpdates()
 		if shotHook != nil {
 			shotHook(a)
@@ -716,6 +721,9 @@ func Run() error {
 		a.stopAutomation()
 		a.closeSongRecognition()
 		a.closePrivateMessages()
+		// Out of full screen before the window's state is kept, or the
+		// next run opens in it.
+		a.setNpFull(false)
 		a.quitting = true
 		keep()
 	})

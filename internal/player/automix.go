@@ -101,6 +101,7 @@ func (t tempoRel) String() string {
 
 // How far apart tempos are, as a share, for each relation.
 const (
+	sameDev    = 0.001 // a twentieth of a beat over a join of 30 s at 120
 	lockedDev  = 0.015
 	nearDev    = 0.0594 // a semitone, were the pitch to move
 	stretchDev = 0.12   // under the harmonic ratios a beat tracker mistakes
@@ -135,7 +136,13 @@ func matchTempo(from, to float64) tempoMatch {
 	m := tempoMatch{stretch: 1, ratio: r}
 	switch d := math.Abs(r - 1); {
 	case d < lockedDev:
+		// Near enough to be heard as one tempo, not to be played as one:
+		// 1% apart, a join of twenty seconds walks the beats a third of a
+		// beat apart. Bent all the same, unless the same to a thousandth.
 		m.rel = tempoLocked
+		if d >= sameDev {
+			m.stretch = r
+		}
 	case d <= nearDev:
 		m.rel, m.stretch = tempoNear, r
 	case d <= stretchDev:
@@ -215,6 +222,29 @@ type choice struct {
 	why   string
 }
 
+// djIntro reports whether a song beginning as s, at full level at once, does
+// so as a dance track does for a DJ to mix it in: on a beat the model heard
+// from its first bar, in bars of an even number of beats, as the song
+// ending does, and at a tempo it can be bent to. Its level is the kick and
+// the bass, not a chorus: a pop song that opens on one is still cut into.
+func djIntro(out edge, s songStart, tempo tempoRel) bool {
+	in := s.edge
+	if !out.model || !in.model || len(in.beats) == 0 {
+		return false
+	}
+	even := func(m int) bool { return m == 2 || m == 4 }
+	if !even(out.meter) || !even(in.meter) {
+		return false
+	}
+	if in.beats[0] > s.lead+introBeat {
+		return false
+	}
+	return tempo == tempoLocked || tempo == tempoNear || tempo == tempoStretchable
+}
+
+// introBeat is how soon after its sound a dance track's first beat comes.
+const introBeat = time.Second
+
 // chooseStyle chooses how a song that ends as e says goes into one that
 // begins as s says, if known: in order, the first rule that holds.
 func chooseStyle(e songEnd, s songStart, known bool) choice {
@@ -244,6 +274,8 @@ func chooseStyle(e songEnd, s songStart, known bool) choice {
 	}
 	beats := e.edge.tempo() > 0
 	switch {
+	case known && s.hot && djIntro(e.edge, s, c.tempo.rel):
+		return decide(bassSwap, "the next song starts on a steady beat at a tempo this one meets, so they are mixed as a DJ would", 1)
 	case known && s.hot && beats:
 		return decide(beatCut, "the next song starts at full level, so this one is cut on a beat", 1)
 	case known && s.hot:
@@ -321,7 +353,7 @@ func (e edge) gridNear(t time.Duration) (grid, bool) {
 			best = b
 		}
 	}
-	return grid{offset: best, period: time.Duration(60 / bpm * float64(time.Second))}, true
+	return grid{offset: e.onLine(best), period: time.Duration(60 / bpm * float64(time.Second))}, true
 }
 
 // snap moves t onto the grid's nearest line, where one is within tol.
@@ -353,11 +385,13 @@ func alignEntry(earliest time.Duration, in grid, inOK bool, phase time.Duration,
 		return earliest
 	}
 	n := max(0, int(math.Ceil(float64(earliest-in.offset)/float64(in.period))))
-	line := in.offset + time.Duration(n)*in.period
-	if entry := line - phase; entry >= earliest {
-		return entry
+	entry := in.offset + time.Duration(n)*in.period - phase
+	// A millisecond early is on time: the grids are laid each to its
+	// microsecond, and a hair before the earliest is not a bar later.
+	for entry < earliest-time.Millisecond {
+		entry += in.period
 	}
-	return line - phase + in.period
+	return max(entry, earliest)
 }
 
 // shape is how a planned join is shaped beyond its times.
@@ -371,6 +405,7 @@ type shape struct {
 	tilt     [2]float64    // the next song's middle and top at first, in dB
 	echo     bool          // the song ending is thrown into an echo as it goes
 	stretch  float64       // the speed the song ending plays at, 1 for none
+	glide    time.Duration // of the song ending before at, over which it slides to stretch
 	beat     time.Duration // of the song ending, before it is bent; 0 unknown
 	stems    bool          // handed over voice by voice, the models' stems
 	why      string

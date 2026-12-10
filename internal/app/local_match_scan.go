@@ -16,6 +16,7 @@ import (
 
 	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/netease"
+	"netease-music-mygo/internal/songmatch"
 )
 
 // 匹配本地音乐, as NetEase's client has it: the files of the local music that
@@ -70,6 +71,12 @@ type localMatchState struct {
 
 // matchLocal is NetEase's matching, which tests swap.
 var matchLocal = netease.MatchLocal
+
+// findSong searches NetEase for a song by its name (songmatch), where
+// matchLocal found none (fork).
+var findSong = func(ctx context.Context, q songmatch.Query) (songmatch.Match, error) {
+	return songmatch.Find(ctx, q, netease.Search, netease.SongDetails)
+}
 
 // localMatchFile is where the matches are kept; "" for nowhere, as in
 // tests.
@@ -258,6 +265,32 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 		if cand != nil && cand.ID > 0 && localMatchAgrees(read, *cand) {
 			return cand, true
 		}
+	}
+	// Not matched: searched for by its name, the two likeliest readings
+	// of it, and taken only where songmatch is sure (its title and an
+	// artist agree, no other artist close) and it runs as long, to 5
+	// seconds (fork, the user's choice: the client's match first).
+	for i, r := range nameReadings(it) {
+		if i == 2 || ctx.Err() != nil {
+			break
+		}
+		if r.artist == "" {
+			continue // never sure without an artist
+		}
+		m, err := findSong(ctx, songmatch.Query{Title: r.title, Artist: r.artist, Duration: time.Duration(tr.Duration) * time.Millisecond})
+		if err != nil {
+			netease.DiagNote("MATCH %s: search: %v", filepath.Base(it.Path), err)
+			return nil, false // asked again another time
+		}
+		if m.Confidence != songmatch.Sure || m.Track == nil || m.Track.ID <= 0 {
+			continue
+		}
+		if tr.Duration > 0 && m.Track.Duration > 0 && max(tr.Duration-m.Track.Duration, m.Track.Duration-tr.Duration) > 5000 {
+			continue
+		}
+		netease.DiagNote("MATCH %s: found by search: %d %s", filepath.Base(it.Path), m.Track.ID, m.Track.Name)
+		song := *m.Track
+		return &song, true
 	}
 	return nil, true
 }

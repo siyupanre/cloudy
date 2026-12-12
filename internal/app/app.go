@@ -150,6 +150,7 @@ type app struct {
 	tracksLeaving  bool                   // songs are leaving the list of songs
 	seen           map[string]*keyedSeen  // what keyed lists showed last (list_leave.go)
 	chorus         chorusState            // where songs' choruses are (chorus.go)
+	cadenza        cadenzaState           // 心象's layouts and choruses (ui_stage_cadenza.go)
 	toast          string                 // a message to show once
 	toastAs        string                 // what the toast says the state of, to take the place of the last
 	picked         pickedUp               // the song a login picked up, waiting to play
@@ -249,8 +250,13 @@ type app struct {
 	// is lyricClock for the desktop lyrics, whose frames come at times
 	// of their own.
 	lyricClock lyricClock
-	sweepLaid  [4]*sweepLayout
-	deskClock  lyricClock
+	// chisu is the page 尺素 last laid out, and chisuCam its camera.
+	chisu    *chisuPage
+	chisuCam chisuCam
+	// scene is what 换景 keeps between frames.
+	scene     sceneState
+	sweepLaid [4]*sweepLayout
+	deskClock lyricClock
 	// deskLit is how many characters of the line sung standing on the
 	// desktop have been sung, while it is laid out, or -1 (deskColumn).
 	deskLit float32
@@ -360,22 +366,23 @@ type app struct {
 	quitting              bool
 
 	settings     settings
-	settingsView settingsView    // the settings panel
-	shownLines   shownCache      // the lyrics shown, without credits if hidden
-	update       updateState     // the update pane, and the update it found
-	channel      channelAsk      // which channel updates come from, asked once
-	whatsNew     whatsNewState   // what the version updated to brought, said once
-	support      supportState    // the support page (支持 Cloudy), under 关于
-	unlock       unlockState     // the overseas unlock's refresh (overseas.go)
-	exports      exportState     // 导出我的数据 (exports.go)
-	lmatch       localMatchState // 匹配本地音乐 (local_match_scan.go)
-	infoMatch    infoMatch       // 匹配歌曲信息 (local_info.go)
-	dupes        localDupes      // 查找重复歌曲 (local_dupes.go)
-	cacheUsed    int64           // the bytes the song cache takes, -1 until measured
-	otherUsed    int64           // and the pictures' (art_disk.go)
-	updates      bool            // the update plugin is used (useUpdater)
-	fontList     []uiFont        // the fonts on offer here (fontChoices)
-	fontsLoaded  map[string]bool // the fonts of files registered, by id (loadFont)
+	settingsView settingsView     // the settings panel
+	shownLines   shownCache       // the lyrics shown, without credits if hidden
+	update       updateState      // the update pane, and the update it found
+	channel      channelAsk       // which channel updates come from, asked once
+	whatsNew     whatsNewState    // what the version updated to brought, said once
+	groupNotice  groupNoticeState // the QQ group, said once after an update
+	support      supportState     // the support page (支持 Cloudy), under 关于
+	unlock       unlockState      // the overseas unlock's refresh (overseas.go)
+	exports      exportState      // 导出我的数据 (exports.go)
+	lmatch       localMatchState  // 匹配本地音乐 (local_match_scan.go)
+	infoMatch    infoMatch        // 匹配歌曲信息 (local_info.go)
+	dupes        localDupes       // 查找重复歌曲 (local_dupes.go)
+	cacheUsed    int64            // the bytes the song cache takes, -1 until measured
+	otherUsed    int64            // and the pictures' (art_disk.go)
+	updates      bool             // the update plugin is used (useUpdater)
+	fontList     []uiFont         // the fonts on offer here (fontChoices)
+	fontsLoaded  map[string]bool  // the fonts of files registered, by id (loadFont)
 
 	// The songs saved to disk, the ones on their way there, and where both
 	// are kept.
@@ -564,6 +571,9 @@ func Run() error {
 		a.useAutomix()
 		a.pl.Cache = newSongCache(a.settings.CacheFolder, a.settings.CacheMB)
 		a.pl.Loud = openLoudness()
+		a.pl.Curves = openCurves()
+		// 换景 sets each part of a song by how loud it is.
+		a.pl.WantCurve = func() bool { return a.settings.StageStyle == "scene" }
 		go player.DropStreamSpools()
 		a.pl.LocalFile = a.localFileFor
 		a.noteDownloadsAtStart()

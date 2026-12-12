@@ -39,7 +39,7 @@ jobs:
       - name: Test the fork's own logic in the app
         # The whole app's tests are the Test workflow's, run by hand; these
         # are the fork's, which a release is not to go without.
-        run: go test ./internal/app -count=1 -run 'TestReview|TestLogReview|TestMatchWaits|TestUnlock|TestMoveFolder|TestLegacyLyrics|TestLyricsSaved|TestMatchTable|TestFindLocalDuplicates|TestDuplicatesApart|TestGroupNotice|TestPinLocalSongs'
+        run: go test ./internal/app -count=1 -run 'TestReview|TestLogReview|TestMatchWaits|TestUnlock|TestMoveFolder|TestLegacyLyrics|TestLyricsSaved|TestMatchTable|TestFindLocalDuplicates|TestDuplicatesApart|TestGroupNotice|TestPinLocalSongs|TestTableKeeps'
 
       - name: Install NSIS, for the installer
         # The runner's own Ubuntu mirrors have failed to resolve at times:

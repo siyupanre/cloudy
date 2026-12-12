@@ -531,6 +531,9 @@ type record struct {
 	pos  int
 	id   string
 	song map[string]any // nil: NetEase gave nothing for it
+	// carried is song from the backup before, NetEase giving nothing of
+	// it now: taken down, or hidden (fork).
+	carried bool
 }
 
 func (j *job) onePlaylist(summary map[string]any, cacheDir string) (map[string]any, []record, int, error) {
@@ -563,7 +566,7 @@ func (j *job) onePlaylist(summary map[string]any, cacheDir string) (map[string]a
 		for _, v := range tracks {
 			s := obj(v)
 			if id := str(s["id"]); id != "" {
-				recs = append(recs, record{len(recs) + 1, id, s})
+				recs = append(recs, record{pos: len(recs) + 1, id: id, song: s})
 			}
 		}
 		return pl, recs, count, nil
@@ -628,7 +631,7 @@ func (j *job) onePlaylist(summary map[string]any, cacheDir string) (map[string]a
 	// missing quietly.
 	recs := make([]record, len(ids))
 	for i, id := range ids {
-		recs[i] = record{i + 1, id, byID[id]}
+		recs[i] = record{pos: i + 1, id: id, song: byID[id]}
 	}
 	return pl, recs, count, nil
 }
@@ -652,7 +655,10 @@ func songRow(pl map[string]any, r record) map[string]string {
 		dur = fmt.Sprintf("%d:%02d", secs/60, secs%60)
 	}
 	got := "否（可能下架/隐藏）"
-	if r.song != nil {
+	switch {
+	case r.carried:
+		got = "否（可能下架/隐藏），沿用上次导出的资料"
+	case r.song != nil:
 		got = "是"
 	}
 	pid := str(pl["id"])
@@ -742,6 +748,10 @@ func (j *job) playlists(out string) (string, error) {
 	}
 	_, statErr := os.Stat(filepath.Join(out, "歌单备份.json"))
 	hadBackup := statErr == nil
+	// What the backup before says of each song, for those NetEase gives
+	// nothing of now: what a backup is for (fork).
+	before := backedUpSongs(filepath.Join(out, "歌单备份.json"))
+	carriedAll := 0
 
 	for i, p := range owned {
 		pid := str(p["id"])
@@ -769,6 +779,16 @@ func (j *job) playlists(out string) (string, error) {
 		for k, v := range pl {
 			merged[k] = v
 		}
+		carried := 0
+		for k := range recs {
+			if recs[k].song == nil {
+				if song := before[recs[k].id]; song != nil {
+					recs[k].song, recs[k].carried = song, true
+					carried++
+				}
+			}
+		}
+		carriedAll += carried
 		rows := make([]map[string]string, len(recs))
 		missing := 0
 		songs := make([]map[string]any, len(recs))
@@ -778,6 +798,9 @@ func (j *job) playlists(out string) (string, error) {
 				missing++
 			}
 			songs[k] = map[string]any{"序号": r.pos, "歌曲ID": r.id, "歌曲资料": r.song}
+			if r.carried {
+				songs[k]["资料来源"] = "上次导出（网易云这次没有给出，可能已下架或隐藏）"
+			}
 		}
 		pRows = append(pRows, map[string]string{
 			"歌单名称": name, "歌单ID": pid, "歌单歌曲数": strconv.Itoa(count), "本次导出条数": strconv.Itoa(len(rows)),
@@ -794,6 +817,9 @@ func (j *job) playlists(out string) (string, error) {
 			failures = append(failures, fmt.Sprintf("%s (ID=%s)：标称 %d，保留 %d，歌曲资料缺失 %d", name, pid, count, len(rows), missing))
 		}
 		j.logf("  已处理 %d 首；缺少歌曲资料 %d 首", len(rows), missing)
+		if carried > 0 {
+			j.logf("  其中 %d 首网易云这次没有给出资料，沿用了上次导出的", carried)
+		}
 		if err := save(stage); err != nil {
 			return "", err
 		}
@@ -809,9 +835,20 @@ func (j *job) playlists(out string) (string, error) {
 		j.logf("有 %d 个歌单没有获取到，上次的汇总备份保持不变；这次的结果在「_断点续传/本次进度」，再导出一次会接着取", broken)
 		return out, fail("%d 个歌单没有获取到，上次的汇总备份保持不变；再导出一次会接着取，已获取的不会重新抓取", broken)
 	}
-	// Whole, or the first backup there is: it goes in place.
+	// Whole, or the first backup there is: it goes in place, all three of
+	// its files, unless one is held open, as by Excel, which would have
+	// one replaced and not another (fork).
+	for _, name := range []string{"所有歌单.csv", "所有歌曲.csv", "歌单备份.json"} {
+		if held(filepath.Join(out, name)) {
+			save(stage)
+			return out, fail("「%s」正被其他程序打开（可能是 Excel），关掉后再导出一次；上次的备份没有改动，这次的结果在「_断点续传/本次进度」", name)
+		}
+	}
 	if err := save(out); err != nil {
 		return "", err
+	}
+	if carriedAll > 0 {
+		j.logf("共有 %d 首歌网易云这次没有给出资料，沿用了上次导出的", carriedAll)
 	}
 	os.RemoveAll(stage)
 	if len(failures) > 0 || len(unknown) > 0 {
@@ -825,4 +862,45 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// backedUpSongs is what the backup at path says of each song, by its ID;
+// none if there is none, or it cannot be read.
+func backedUpSongs(path string) map[string]map[string]any {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var backup struct {
+		Playlists []struct {
+			Songs []struct {
+				ID   any            `json:"歌曲ID"`
+				Song map[string]any `json:"歌曲资料"`
+			} `json:"歌曲"`
+		} `json:"歌单"`
+	}
+	if json.Unmarshal(b, &backup) != nil {
+		return nil
+	}
+	songs := map[string]map[string]any{}
+	for _, p := range backup.Playlists {
+		for _, s := range p.Songs {
+			if id := str(s.ID); id != "" && len(s.Song) > 0 {
+				songs[id] = s.Song
+			}
+		}
+	}
+	return songs
+}
+
+// held is whether the file at path is open in another program that keeps
+// others from writing it, as Excel does a CSV it shows; not if it is not
+// there.
+func held(path string) bool {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	f.Close()
+	return false
 }

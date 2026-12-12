@@ -68,6 +68,14 @@ type localMatchState struct {
 	// imported how the last one went.
 	importing bool
 	imported  string
+	// importAt is when the table being checked was sent to be (Unix
+	// seconds): what the listener did of a file since, by hand, stays
+	// (fork). unchecked are its songs NetEase could not be asked of, a
+	// batch failing, to tell from those it does not have. clearedAt is when
+	// the tables' matches were last cleared.
+	importAt  int64
+	unchecked map[int64]bool
+	clearedAt int64
 	// filled says NetEase was asked what it says of the songs matched
 	// before that was kept (fillMatchInfo).
 	filled bool

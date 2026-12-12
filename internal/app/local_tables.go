@@ -243,6 +243,7 @@ func (a *app) applyMatchTable(rows []export.MatchRow) {
 		}
 	}
 	a.lmatch.importing = true
+	sentAt := time.Now().Unix()
 	a.say("match-table", fmt.Sprintf("正在向网易云核对 %d 首歌…", len(ids)))
 	dir := a.exportFolder()
 	gen := a.accountGen
@@ -265,7 +266,25 @@ func (a *app) applyMatchTable(rows []export.MatchRow) {
 				a.say("match-table", "无法连接网易云核对歌曲，没有导入，请稍后再试")
 				return
 			}
+			if a.lmatch.clearedAt >= sentAt {
+				a.say("match-table", "核对期间清除了导入的匹配，这张表没有采用")
+				return
+			}
+			// A batch that failed: its songs were not checked, not found
+			// missing (fork).
+			a.lmatch.unchecked = nil
+			if err != nil {
+				a.lmatch.unchecked = map[int64]bool{}
+				for _, id := range ids {
+					if _, ok := songs[id]; !ok {
+						a.lmatch.unchecked[id] = true
+					}
+				}
+				netease.DiagNote("MATCH table: %d of %d songs not checked: %v", len(a.lmatch.unchecked), len(ids), err)
+			}
+			a.lmatch.importAt = sentAt
 			taken := a.takeMatchRows(rows, items, songs, results)
+			a.lmatch.importAt, a.lmatch.unchecked = 0, nil
 			report, werr := export.WriteMatchReport(dir, results, time.Now())
 			a.lmatch.imported = fmt.Sprintf("上次导入采用 %d 行，共 %d 行", taken, len(rows))
 			msg := fmt.Sprintf("匹配表导入完成：%d 行中采用 %d 行", len(rows), taken)
@@ -305,9 +324,16 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 			continue
 		}
 		it := a.lib.items[at]
+		if e, had := a.lmatch.found[it.Path]; had && a.lmatch.importAt > 0 && e.At >= a.lmatch.importAt && (e.By == matchByHand || e.By == matchUndone) {
+			results[i].Result = "核对期间手动改过这个文件的匹配，没有覆盖"
+			continue
+		}
 		song, ok := songs[r.ID]
 		if !ok {
 			results[i].Result = "网易云上找不到这首歌"
+			if a.lmatch.unchecked[r.ID] {
+				results[i].Result = "这一批没能向网易云核对（网络问题），稍后重新导入即可"
+			}
 			continue
 		}
 		results[i].SongTitle, results[i].SongArtist = song.Name, song.ArtistNames()
@@ -384,6 +410,7 @@ func (a *app) clearTableMatches() {
 		}
 	}
 	a.lmatch.imported = ""
+	a.lmatch.clearedAt = time.Now().Unix()
 	if n > 0 {
 		a.saveLocalMatches()
 		a.refreshLocalTracks()

@@ -80,6 +80,10 @@ type Options struct {
 	Timeout time.Duration // the whole refresh; a minute if zero
 	Idle    time.Duration // quiet this long, the page is done loading
 	Settle  time.Duration // waiting for quiet, at most this long
+	// LoadGrace is how long after its DOM is ready a page whose own
+	// document answered, and whose requests to NetEase are done, may go on
+	// waiting for its load, held up by others' (fork); 10 seconds if zero.
+	LoadGrace time.Duration
 }
 
 // Result is what a refresh found.
@@ -510,12 +514,15 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 			}
 			json.Unmarshal(params, &p)
 			mu.Lock()
-			inflight[p.RequestID] = hostOf(p.Request.URL)
+			host := hostOf(p.Request.URL)
+			inflight[p.RequestID] = host
 			if p.Type == "Document" {
 				d := doc(p.RequestID)
 				d.loader, d.frame = p.LoaderID, p.FrameID
 			}
-			lastSeen = time.Now()
+			if neteaseHost(host) {
+				lastSeen = time.Now()
+			}
 			mu.Unlock()
 		case "Network.responseReceived":
 			var p struct {
@@ -550,8 +557,10 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 			}
 			json.Unmarshal(params, &p)
 			mu.Lock()
+			if neteaseHost(inflight[p.RequestID]) {
+				lastSeen = time.Now()
+			}
 			delete(inflight, p.RequestID)
-			lastSeen = time.Now()
 			if method == "Network.loadingFailed" && p.Type == "Document" && !p.Canceled {
 				doc(p.RequestID).failed = orText(p.ErrorText, "failed")
 			}
@@ -674,7 +683,16 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		return strings.Join(parts, ", ")
 	}
 	// Until it loaded: it ends sooner, for good, on the page's document
-	// failing, on the browser gone, or on its request not going on.
+	// failing, on the browser gone, or on its request not going on. A page
+	// whose own document answered, its DOM ready, and its requests to
+	// NetEase done, goes on without its load, after LoadGrace: what holds
+	// that up is others', as a counter's script, which have nothing to do
+	// with it (fork, the user's choice: five refreshes of the user's had
+	// run out of time so, it seems).
+	grace := o.LoadGrace
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -684,9 +702,15 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		if d != nil {
 			reason = d.failed
 		}
+		ready := !done && dom && d != nil && d.status >= 200 && d.status < 400 &&
+			time.Since(started) >= domAt+grace && ourInflight(inflight) == 0 && time.Since(lastSeen) >= o.Idle
 		mu.Unlock()
 		if reason != "" {
 			return nil, fmt.Errorf("%w: %s", ErrPageFailed, reason)
+		}
+		if ready {
+			logf("its load held up by others' (%s): going on without it", progress())
+			break
 		}
 		if done {
 			break
@@ -731,7 +755,7 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	until := time.Now().Add(o.Settle)
 	for {
 		mu.Lock()
-		quiet := len(inflight) == 0 && time.Since(lastSeen) >= o.Idle
+		quiet := ourInflight(inflight) == 0 && time.Since(lastSeen) >= o.Idle
 		paused := continuing
 		mu.Unlock()
 		if paused == 0 && (quiet || !time.Now().Before(until)) {
@@ -772,6 +796,9 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	n := tagged
 	mu.Unlock()
 	took := fmt.Sprintf("page HTTP %d, DOM %.1fs, load %.1fs", status, domAt.Seconds(), loadAt.Seconds())
+	if !load {
+		took = fmt.Sprintf("page HTTP %d, DOM %.1fs, load not come", status, domAt.Seconds())
+	}
 	switch {
 	case user == nil:
 		return nil, fmt.Errorf("%w: the page did not say whom it took (%s)", ErrUnverified, took)
@@ -806,6 +833,29 @@ func gone(c *cdp, err error) error {
 	default:
 		return err
 	}
+}
+
+// neteaseHost is whether host is NetEase's: the website's, or where it keeps
+// its scripts and styles. The page's other requests, as counters', are not
+// waited for to be done.
+func neteaseHost(host string) bool {
+	for _, d := range []string{"163.com", "126.net"} {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// ourInflight is how many of inflight are NetEase's.
+func ourInflight(inflight map[string]string) int {
+	n := 0
+	for _, h := range inflight {
+		if neteaseHost(h) {
+			n++
+		}
+	}
+	return n
 }
 
 // hostOf is the host of the address u, nothing of its path or query.

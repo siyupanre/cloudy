@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"netease-music-mygo/internal/download"
+	"netease-music-mygo/internal/export"
 	"netease-music-mygo/internal/netease"
 	"netease-music-mygo/internal/songmatch"
 	"netease-music-mygo/internal/unlock"
@@ -94,6 +95,39 @@ func TestUnlockLastIsTheAccounts(t *testing.T) {
 	a.profile = &netease.Profile{UserID: 2}
 	if a.unlockedLately() {
 		t.Error("another account's refresh counted")
+	}
+	// One that failed a moment ago keeps opening the app from trying by
+	// itself, for a while.
+	a.settings.UnlockTried = time.Now().Unix() + 1
+	if !a.unlockFailedLately() {
+		t.Error("a failure a moment ago")
+	}
+	a.settings.UnlockTried = time.Now().Add(-time.Hour).Unix()
+	a.settings.UnlockLast = a.settings.UnlockTried - 60
+	if a.unlockFailedLately() {
+		t.Error("a failure an hour ago")
+	}
+}
+
+// A table's row whose song a batch that failed was to check says so, not
+// that NetEase has no such song; a file the listener matched by hand while
+// the table was checked keeps what they chose.
+func TestTableKeepsWhatWasDoneMeanwhile(t *testing.T) {
+	a := newTestApp()
+	a.lmatch.loaded = true
+	a.lmatch.found = map[string]localMatchEntry{}
+	a.lib.items = []download.Item{{Path: "a.flac", Track: netease.Track{ID: -1, Duration: 200000}}, {Path: "b.flac", Track: netease.Track{ID: -2, Duration: 200000}}}
+	rows := []export.MatchRow{{Path: "a.flac", ID: 1}, {Path: "b.flac", ID: 2}}
+	results := make([]export.MatchResult, 2)
+	a.lmatch.importAt = time.Now().Unix()
+	a.lmatch.unchecked = map[int64]bool{2: true}
+	a.lmatch.found["a.flac"] = localMatchEntry{ID: 99, At: a.lmatch.importAt, By: matchByHand}
+	n := a.takeMatchRows(rows, []int{0, 1}, map[int64]netease.Track{1: {ID: 1, Duration: 200000}}, results)
+	if n != 0 || a.lmatch.found["a.flac"].ID != 99 {
+		t.Errorf("the hand's match: %d taken, %+v", n, a.lmatch.found["a.flac"])
+	}
+	if !strings.Contains(results[0].Result, "手动") || !strings.Contains(results[1].Result, "没能向网易云核对") {
+		t.Errorf("results: %q, %q", results[0].Result, results[1].Result)
 	}
 }
 

@@ -55,10 +55,24 @@ func (a *app) unlockedLately() bool {
 	return time.Since(time.Unix(s.UnlockLast, 0)) < unlockEvery
 }
 
+// unlockCooldown is how long after a refresh that did not work opening the
+// app does not try by itself (fork, the user's choice): for one that keeps
+// failing not to open a browser each time the app opens. Asked for, it
+// goes at once.
+const unlockCooldown = 30 * time.Minute
+
+// unlockFailedLately is whether the last refresh tried did not work, and
+// was tried less than unlockCooldown ago.
+func (a *app) unlockFailedLately() bool {
+	s := &a.settings
+	return s.UnlockTried > s.UnlockLast && time.Since(time.Unix(s.UnlockTried, 0)) < unlockCooldown
+}
+
 // unlockAtLaunch refreshes in the background soon after the app opens,
-// signed in, unless the listener turned it off or it was done lately.
+// signed in, unless the listener turned it off, it was done lately, or it
+// failed a moment ago.
 func (a *app) unlockAtLaunch() {
-	if a.settings.UnlockNoAuto || a.profile == nil || a.unlockedLately() {
+	if a.settings.UnlockNoAuto || a.profile == nil || a.unlockedLately() || a.unlockFailedLately() {
 		return
 	}
 	a.unlockLater(8 * time.Second) // the app open, and its first page loaded, before the browser
@@ -114,7 +128,7 @@ func (a *app) startUnlock(auto bool) {
 	a.redraw()
 	go func() {
 		// The refresh logs how it went itself, failures too.
-		res, err := refreshUnlock(context.Background(), unlock.Options{
+		_, err := refreshUnlock(context.Background(), unlock.Options{
 			IP:         ip,
 			Cookies:    cookies,
 			AccountID:  account,
@@ -145,11 +159,7 @@ func (a *app) startUnlock(auto bool) {
 			s.UnlockLast, s.UnlockAccount = time.Now().Unix(), account
 			a.changed()
 			if !auto {
-				who := ""
-				if res != nil && res.Nickname != "" {
-					who = "：" + res.Nickname
-				}
-				a.say("unlock", "已用国内 IP 刷新"+who)
+				a.say("unlock", "已刷新")
 			}
 		})
 	}()
@@ -254,7 +264,7 @@ func (a *app) unlockSettings(k *settingsKit) {
 		case a.unlock.err != "":
 			r.desc, r.warn, r.keep = a.unlock.err, true, false
 		case s.UnlockLast > 0:
-			r.desc = "上次生效：" + commentTime(time.Unix(s.UnlockLast, 0), time.Now())
+			r.desc = "上次刷新：" + commentTime(time.Unix(s.UnlockLast, 0), time.Now())
 		default:
 			r.desc = "还没有刷新过"
 		}

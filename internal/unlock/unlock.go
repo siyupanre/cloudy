@@ -423,8 +423,9 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		lastSeen   = time.Now()
 		navSent    bool // events from before the page was asked for are not its
 		docs       = map[string]*pageDoc{}
-		domAt      time.Duration
-		loadAt     time.Duration
+		domAt      time.Duration // when, once dom
+		loadAt     time.Duration // when, once load
+		dom, load  bool
 		failed     = make(chan error, 1)
 		started    = time.Now()
 	)
@@ -557,14 +558,14 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 			mu.Unlock()
 		case "Page.domContentEventFired":
 			mu.Lock()
-			if navSent && domAt == 0 {
-				domAt = time.Since(started)
+			if navSent && !dom {
+				dom, domAt = true, time.Since(started)
 			}
 			mu.Unlock()
 		case "Page.loadEventFired":
 			mu.Lock()
-			if navSent && loadAt == 0 {
-				loadAt = time.Since(started)
+			if navSent && !load {
+				load, loadAt = true, time.Since(started)
 			}
 			mu.Unlock()
 		}
@@ -651,7 +652,7 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		} else {
 			parts = append(parts, "page not answered")
 		}
-		if domAt > 0 {
+		if dom {
 			parts = append(parts, fmt.Sprintf("DOM ready at %.1fs", domAt.Seconds()))
 		}
 		hosts := map[string]int{}
@@ -678,7 +679,7 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	defer tick.Stop()
 	for {
 		mu.Lock()
-		d, done := mainDoc(), loadAt > 0
+		d, done := mainDoc(), load
 		reason := ""
 		if d != nil {
 			reason = d.failed

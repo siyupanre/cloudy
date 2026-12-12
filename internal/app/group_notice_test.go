@@ -12,7 +12,23 @@ import (
 // After an update, the QQ group is told of once, in a dialog of its own
 // that waits for what the update brought to be put away; a first install,
 // and every launch after, says nothing of it.
+func TestGroupNoticeOffInFork(t *testing.T) {
+	real := fetchReleaseNotes
+	fetchReleaseNotes = func(context.Context, string) (string, error) { return "- 新功能", nil }
+	defer func() { fetchReleaseNotes = real }()
+	a := newTestApp()
+	a.settings = defaultSettings()
+	a.settings.path = filepath.Join(t.TempDir(), "settings.json")
+	a.settings.LastVersion = "1.5.0"
+	a.noteVersion("1.5.1")
+	if a.groupNotice.due {
+		t.Fatal("the fork's update tells of the group")
+	}
+}
+
 func TestGroupNotice(t *testing.T) {
+	groupNoticeOn = true // the dialog itself, as the original has it
+	defer func() { groupNoticeOn = false }()
 	real := fetchReleaseNotes
 	fetchReleaseNotes = func(context.Context, string) (string, error) { return "- 新功能", nil }
 	defer func() { fetchReleaseNotes = real }()

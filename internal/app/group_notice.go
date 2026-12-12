@@ -20,10 +20,15 @@ type groupNoticeState struct {
 // went, for the two not to cross.
 const groupNoticeWait = 600 * time.Millisecond
 
+// groupNoticeOn is whether an update tells of the QQ group: not in this
+// fork, at the user's choice (the group is the original's); 关于 still
+// gives its number.
+var groupNoticeOn = false
+
 // noteGroup makes the dialog of the QQ group due, if it was never shown.
 func (a *app) noteGroup() {
 	s := &a.settings
-	if s.GroupNoticed {
+	if s.GroupNoticed || !groupNoticeOn {
 		return
 	}
 	s.GroupNoticed = true

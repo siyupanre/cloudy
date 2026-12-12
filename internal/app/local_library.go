@@ -114,6 +114,7 @@ func (a *app) setLibrary(items []download.Item) {
 		tracks = append(tracks, a.libTrack(it)) // fork: as matched
 	}
 	a.lib.tracks = tracks
+	noteLyricsNames(items)
 	a.noteLocalFiles()
 	a.fillMatchInfo()
 }

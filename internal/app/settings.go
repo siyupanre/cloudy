@@ -376,9 +376,13 @@ type settings struct {
 	// (overseas.go); empty for unlock.DefaultIP. UnlockLast is when it last
 	// worked, in Unix seconds. UnlockNoAuto keeps opening the app from
 	// refreshing by itself.
-	UnlockIP     string `json:"unlockIP,omitempty"`
-	UnlockLast   int64  `json:"unlockLast,omitempty"`
-	UnlockNoAuto bool   `json:"unlockNoAuto,omitempty"`
+	UnlockIP   string `json:"unlockIP,omitempty"`
+	UnlockLast int64  `json:"unlockLast,omitempty"`
+	// UnlockAccount is whose UnlockLast is, the account's ID; UnlockTried
+	// when one was last tried, however it went (fork).
+	UnlockAccount int64 `json:"unlockAccount,omitempty"`
+	UnlockTried   int64 `json:"unlockTried,omitempty"`
+	UnlockNoAuto  bool  `json:"unlockNoAuto,omitempty"`
 	// ExportFolder is where 导出我的数据 writes (exports.go); empty for
 	// 「Cloudy 导出」 beside the downloads.
 	ExportFolder string `json:"exportFolder,omitempty"`

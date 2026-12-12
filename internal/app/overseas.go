@@ -19,6 +19,12 @@ import (
 type unlockState struct {
 	running bool
 	err     string // the last refresh's failure, for the listener; "" if it went well
+	// retried is the app's own refresh tried again this launch, after one
+	// that failed for a while only (fork): once at most.
+	retried bool
+	// gen counts the refreshes asked for, for one put off to be dropped
+	// once another came, or the account changed.
+	gen int
 }
 
 // refreshUnlock is a refresh that tests swap: it needs a browser.
@@ -28,6 +34,10 @@ var refreshUnlock = unlock.Refresh
 // keeps an account for one in China for about three days.
 const unlockEvery = 12 * time.Hour
 
+// unlockRetryAfter is how long the app's own refresh, failed for what may
+// pass (the website slow, the browser gone), waits to try once more.
+const unlockRetryAfter = 3 * time.Minute
+
 func (a *app) unlockIP() string {
 	if ip := strings.TrimSpace(a.settings.UnlockIP); unlock.ValidIP(ip) {
 		return ip
@@ -35,18 +45,38 @@ func (a *app) unlockIP() string {
 	return unlock.DefaultIP
 }
 
+// unlockedLately is whether a refresh worked for the account signed in, in
+// the last unlockEvery: one for another account does not count (fork).
+func (a *app) unlockedLately() bool {
+	s := &a.settings
+	if a.profile == nil || s.UnlockLast == 0 || s.UnlockAccount != 0 && s.UnlockAccount != a.profile.UserID {
+		return false
+	}
+	return time.Since(time.Unix(s.UnlockLast, 0)) < unlockEvery
+}
+
 // unlockAtLaunch refreshes in the background soon after the app opens,
 // signed in, unless the listener turned it off or it was done lately.
 func (a *app) unlockAtLaunch() {
-	if a.settings.UnlockNoAuto || a.profile == nil {
+	if a.settings.UnlockNoAuto || a.profile == nil || a.unlockedLately() {
 		return
 	}
-	if last := time.Unix(a.settings.UnlockLast, 0); time.Since(last) < unlockEvery {
-		return
-	}
-	// Let the app open, and its first page load, before the browser.
-	time.AfterFunc(8*time.Second, func() {
-		a.post(func() { a.startUnlock(true) })
+	a.unlockLater(8 * time.Second) // the app open, and its first page loaded, before the browser
+}
+
+// unlockLater has the app's own refresh run after d, if then it still is
+// to: on, signed in as now, not done since (fork: what was asked before
+// another account, or the switch turned off, is dropped).
+func (a *app) unlockLater(d time.Duration) {
+	a.unlock.gen++
+	gen, account := a.unlock.gen, a.accountGen
+	time.AfterFunc(d, func() {
+		a.post(func() {
+			if gen != a.unlock.gen || account != a.accountGen || a.settings.UnlockNoAuto || a.profile == nil || a.unlockedLately() {
+				return
+			}
+			a.startUnlock(true)
+		})
 	})
 }
 
@@ -72,30 +102,47 @@ func (a *app) startUnlock(auto bool) {
 		return
 	}
 	a.unlock.running, a.unlock.err = true, ""
+	a.unlock.gen++ // one put off goes: this is it
 	gen := a.accountGen
+	account := a.profile.UserID
 	ip := a.unlockIP()
+	how := "manual"
+	if auto {
+		how = "auto"
+	}
+	netease.DiagNote("UNLOCK %s refresh, %s", how, forkBuildNote())
 	a.redraw()
 	go func() {
+		// The refresh logs how it went itself, failures too.
 		res, err := refreshUnlock(context.Background(), unlock.Options{
 			IP:         ip,
 			Cookies:    cookies,
+			AccountID:  account,
 			ProfileDir: filepath.Join(dir, "unlock-browser"),
 			Log:        func(s string) { netease.DiagNote("UNLOCK %s", s) },
 		})
-		if err != nil {
-			netease.DiagNote("UNLOCK failed: %v", err)
-		}
 		a.post(func() {
 			a.unlock.running = false
 			if gen != a.accountGen {
 				return // another account since: its own refresh is to come
 			}
+			s := &a.settings
+			s.UnlockTried = time.Now().Unix()
 			if err != nil {
+				// What worked before is kept as it was: a failed or
+				// unchecked refresh says nothing of it (fork).
 				a.unlock.err = unlockFailure(err)
+				a.changed()
+				if auto && !a.unlock.retried && unlockPasses(err) {
+					a.unlock.retried = true
+					a.unlockLater(unlockRetryAfter)
+					a.say("unlock", "海外解锁刷新失败："+a.unlock.err+"。3 分钟后自动再试一次")
+					return
+				}
 				a.say("unlock", "海外解锁刷新失败："+a.unlock.err)
 				return
 			}
-			a.settings.UnlockLast = time.Now().Unix()
+			s.UnlockLast, s.UnlockAccount = time.Now().Unix(), account
 			a.changed()
 			if !auto {
 				who := ""
@@ -108,21 +155,68 @@ func (a *app) startUnlock(auto bool) {
 	}()
 }
 
-// unlockFailure is err in words for the listener.
+// unlockPasses is whether err may be gone by a later try: the website or
+// the browser for a while, not the session, nor the account.
+func unlockPasses(err error) bool {
+	switch {
+	case errors.Is(err, unlock.ErrSignedOut), errors.Is(err, unlock.ErrWrongAccount),
+		errors.Is(err, unlock.ErrUnverified), errors.Is(err, unlock.ErrNoBrowser):
+		return false
+	}
+	return errors.Is(err, unlock.ErrPageSlow) || errors.Is(err, unlock.ErrPageFailed) ||
+		errors.Is(err, unlock.ErrSiteDown) || errors.Is(err, unlock.ErrBrowserGone) ||
+		errors.Is(err, unlock.ErrBrowserStart) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// unlockFailure is err in words for the listener: as it ended, each way
+// its own (fork, after the review of build-21: they all said the network).
 func unlockFailure(err error) string {
+	var site string
 	switch {
 	case errors.Is(err, unlock.ErrNoBrowser):
 		return "没找到 Edge 或 Chrome"
-	case errors.Is(err, unlock.ErrPageFailed):
-		return "网易云网页打不开，检查网络或代理"
+	case errors.Is(err, unlock.ErrBrowserStart):
+		return "后台浏览器启动失败，可能被别的 Edge 窗口占用，稍后再试"
+	case errors.Is(err, unlock.ErrBrowserGone):
+		return "后台浏览器中途关闭了，再试一次"
 	case errors.Is(err, unlock.ErrSignedOut):
 		return "网页版不认当前的登录，重新登录一次再试"
+	case errors.Is(err, unlock.ErrWrongAccount):
+		return "网页版登录的不是当前账号，重新登录一次再试"
+	case errors.Is(err, unlock.ErrUnverified):
+		return "网页打开了，但没能确认刷新生效，可以再试一次"
+	case errors.Is(err, unlock.ErrSiteDown):
+		if i := strings.Index(err.Error(), "HTTP "); i >= 0 {
+			site = "（" + err.Error()[i:] + "）"
+		}
+		return "网易云网站暂时不可用" + site + "，稍后再试"
+	case errors.Is(err, unlock.ErrPageSlow):
+		return "网页有回应，但一分钟内没加载完，稍后再试"
+	case errors.Is(err, unlock.ErrPageFailed) && errors.Is(err, context.DeadlineExceeded):
+		return "网易云网页一分钟内没有回应，检查网络或代理"
+	case errors.Is(err, unlock.ErrPageFailed):
+		if r := netReason(err.Error()); r != "" {
+			return "网易云网页打不开（" + r + "），检查网络或代理"
+		}
+		return "网易云网页打不开，检查网络或代理"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "等太久了，网络可能不太好"
-	case strings.Contains(err.Error(), "closed at once"), strings.Contains(err.Error(), "did not tell its DevTools port"):
-		return "后台浏览器被占用，关掉多余的 Edge 窗口后再试"
 	}
 	return err.Error()
+}
+
+// netReason is the browser's name of a network error in s, as
+// ERR_NAME_NOT_RESOLVED; "" for none.
+func netReason(s string) string {
+	i := strings.Index(s, "ERR_")
+	if i < 0 {
+		return ""
+	}
+	j := i
+	for j < len(s) && (s[j] == '_' || s[j] >= 'A' && s[j] <= 'Z' || s[j] >= '0' && s[j] <= '9') {
+		j++
+	}
+	return s[i:j]
 }
 
 // setUnlockIP keeps ip, which an empty one puts back to the default.
@@ -160,7 +254,7 @@ func (a *app) unlockSettings(k *settingsKit) {
 		case a.unlock.err != "":
 			r.desc, r.warn, r.keep = a.unlock.err, true, false
 		case s.UnlockLast > 0:
-			r.desc = "上次：" + commentTime(time.Unix(s.UnlockLast, 0), time.Now())
+			r.desc = "上次生效：" + commentTime(time.Unix(s.UnlockLast, 0), time.Now())
 		default:
 			r.desc = "还没有刷新过"
 		}

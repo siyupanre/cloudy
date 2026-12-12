@@ -279,16 +279,32 @@ func (a *app) applyMatchTable(rows []export.MatchRow) {
 }
 
 // takeMatchRows keeps the rows whose songs NetEase knows, as long as their
-// files, saying in results what became of each, and returns how many.
+// files, saying in results what became of each, and returns how many: none,
+// if they could not be saved. items says which rows were of a file of the
+// local music as they were sent to be checked (-1 for none); the file is
+// found again by the row's path, the local music being as it is now
+// (fork, after the review of build-21: pinned, scanned again or with a file
+// taken away meanwhile, a row's song had gone to another file, or the app
+// down).
 func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64]netease.Track, results []export.MatchResult) int {
 	now := time.Now().Unix()
-	fresh := map[string]bool{} // files this table gave a song
+	byPath := make(map[string]int, len(a.lib.items))
+	for i, it := range a.lib.items {
+		byPath[pathKey(it.Path)] = i
+	}
+	before := map[string]*localMatchEntry{} // what the files had, to go back to
+	fresh := map[string]bool{}              // files this table gave a song
 	taken := 0
 	for i, r := range rows {
-		if items[i] < 0 {
+		if i >= len(items) || items[i] < 0 {
 			continue
 		}
-		it := a.lib.items[items[i]]
+		at, ok := byPath[pathKey(r.Path)]
+		if !ok {
+			results[i].Result = "核对期间这个文件不在本地音乐里了，没有采用"
+			continue
+		}
+		it := a.lib.items[at]
 		song, ok := songs[r.ID]
 		if !ok {
 			results[i].Result = "网易云上找不到这首歌"
@@ -300,7 +316,15 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 			results[i].Result = fmt.Sprintf("时长相差 %d 秒，不像同一首", (d+500)/1000)
 			continue
 		}
-		e := a.lmatch.found[it.Path]
+		e, had := a.lmatch.found[it.Path]
+		if _, kept := before[it.Path]; !kept {
+			if had {
+				was := e
+				before[it.Path] = &was
+			} else {
+				before[it.Path] = nil
+			}
+		}
 		switch {
 		case !fresh[it.Path]:
 			// The table says it anew: what an earlier one said goes.
@@ -317,7 +341,24 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 		taken++
 	}
 	if taken > 0 {
-		a.saveLocalMatches()
+		if err := a.saveLocalMatches(); err != nil {
+			// Not kept, not taken: as it was, to try again (fork).
+			for path, was := range before {
+				if was == nil {
+					delete(a.lmatch.found, path)
+				} else {
+					a.lmatch.found[path] = *was
+				}
+			}
+			for i := range results {
+				if strings.HasPrefix(results[i].Result, "已采用") {
+					results[i].Result = "核对通过，但保存失败，没有采用"
+				}
+			}
+			netease.DiagNote("MATCH table: saving failed: %v", err)
+			a.say("match-table", "匹配表核对通过，但无法保存匹配结果，没有导入；请检查用户数据文件夹后再试")
+			return 0
+		}
 		a.refreshLocalTracks()
 	}
 	return taken
@@ -350,16 +391,37 @@ func (a *app) clearTableMatches() {
 	a.say("match-table", fmt.Sprintf("已清除 %d 个文件的导入匹配", n))
 }
 
-// tableMatches is how many files a table gave a song.
+// tableMatches is how many files of the local music a table gave a song
+// that they still are: not those changed since, or gone (fork, after the
+// review of build-21: those were counted too).
 func (a *app) tableMatches() int {
+	n, _, _ := a.tableMatchCounts()
+	return n
+}
+
+// tableMatchCounts are the table's matches that hold, those of files
+// changed since, and those of files not in the local music now.
+func (a *app) tableMatchCounts() (held, changed, gone int) {
 	a.loadLocalMatches()
-	n := 0
-	for _, e := range a.lmatch.found {
-		if e.By == matchByTable {
-			n++
+	sizes := make(map[string]int64, len(a.lib.items))
+	for _, it := range a.lib.items {
+		sizes[it.Path] = it.Size
+	}
+	for path, e := range a.lmatch.found {
+		if e.By != matchByTable {
+			continue
+		}
+		size, ok := sizes[path]
+		switch {
+		case !ok:
+			gone++
+		case e.ID <= 0 || size > 0 && e.Size > 0 && e.Size != size:
+			changed++
+		default:
+			held++
 		}
 	}
-	return n
+	return held, changed, gone
 }
 
 // matchTableRow is 导入匹配表's row, under 本地音乐.
@@ -370,7 +432,7 @@ func (a *app) matchTableRow(k *settingsKit) {
 		return
 	}
 	n := a.tableMatches()
-	if n == 0 {
+	if _, changed, gone := a.tableMatchCounts(); n == 0 && changed+gone == 0 {
 		k.row("导入匹配表", desc, func() {
 			if k.button("match-table", "导入…", nil, false, false).Clicked() {
 				a.importMatchTable()
@@ -379,6 +441,9 @@ func (a *app) matchTableRow(k *settingsKit) {
 		return
 	}
 	shown := fmt.Sprintf("已导入 %d 个文件", n)
+	if _, changed, gone := a.tableMatchCounts(); changed+gone > 0 {
+		shown += fmt.Sprintf("（另有 %d 个文件已改变、%d 个找不到，导入的匹配不再生效）", changed, gone)
+	}
 	r := settingRow{label: "导入匹配表", desc: shown, keep: true, tip: desc}
 	if a.lmatch.imported != "" {
 		r.desc = shown + "，" + a.lmatch.imported

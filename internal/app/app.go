@@ -538,7 +538,7 @@ func Run() error {
 			a.settings.Volume = isolatedVolume()
 		}
 		a.sideFold()
-		netease.StartDiagLog(mygo.App.Version())
+		netease.StartDiagLog(mygo.App.Version() + ", " + forkBuildNote())
 		ui.SetIgnoreReduceMotion(a.settings.IgnoreSystemMotion)
 		a.applyUpdateSource()
 		a.applyUpdateChannel()

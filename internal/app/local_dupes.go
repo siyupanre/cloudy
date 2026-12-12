@@ -118,17 +118,39 @@ func findLocalDuplicates(items []download.Item, idOf func(download.Item) int64) 
 	}
 	// Files of a key are one song only as long as each other, near
 	// enough: a minute and more apart, they are other recordings, as a
-	// live or an extended one, or another song of the name.
-	near := func(i, j int) bool {
-		di, dj := items[i].Track.Duration, items[j].Track.Duration
-		return di <= 0 || dj <= 0 || max(di-dj, dj-di) < dupSlack
+	// live or an extended one, or another song of the name. A group is
+	// held to that from its shortest to its longest, not only file to file
+	// (fork, after the review of build-21: 3, 4 and 5 minutes had made one
+	// group, through the one between).
+	shortest := make([]int64, len(items)) // of each group, by its root; 0 unknown
+	longest := make([]int64, len(items))
+	for i, it := range items {
+		if d := it.Track.Duration; d > 0 {
+			shortest[i], longest[i] = d, d
+		}
+	}
+	join := func(i, j int) {
+		ri, rj := find(i), find(j)
+		if ri == rj {
+			return
+		}
+		lo, hi := shortest[ri], longest[ri]
+		if shortest[rj] > 0 && (lo == 0 || shortest[rj] < lo) {
+			lo = shortest[rj]
+		}
+		if longest[rj] > hi {
+			hi = longest[rj]
+		}
+		if lo > 0 && hi-lo >= dupSlack {
+			return
+		}
+		parent[ri] = rj
+		shortest[rj], longest[rj] = lo, hi
 	}
 	byKey := map[string][]int{}
-	join := func(key string, i int) {
+	joinKey := func(key string, i int) {
 		for _, j := range byKey[key] {
-			if near(i, j) {
-				parent[find(i)] = find(j)
-			}
+			join(i, j)
 		}
 		byKey[key] = append(byKey[key], i)
 	}
@@ -146,10 +168,10 @@ func findLocalDuplicates(items []download.Item, idOf func(download.Item) int64) 
 				names := localArtistNames(r.artist)
 				artist = localFold(names[min(1, len(names)-1)])
 			}
-			join("name\x00"+title+"\x00"+artist, i)
+			joinKey("name\x00"+title+"\x00"+artist, i)
 		}
 		if id := idOf(it); id > 0 {
-			join(fmt.Sprintf("id\x00%d", id), i)
+			joinKey(fmt.Sprintf("id\x00%d", id), i)
 		}
 	}
 	members := map[int][]int{}

@@ -1,11 +1,15 @@
 package app
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
+
+	"netease-music-mygo/internal/netease"
 )
 
 // The covers taken out of the listener's files, of the local music and of
@@ -23,8 +27,11 @@ func (a *app) coverFolder() string {
 }
 
 // moveFolderInto moves what is in old into dir, the folder that took its
-// place: by renaming it, if dir is not there yet, else file by file, those
-// dir has not, old taken away once empty. Nothing is overwritten.
+// place: by renaming it, if dir is not there yet, else file by file, old
+// taken away once empty. Nothing is overwritten, nor lost: a file dir has
+// too goes only if it is the same; another is kept beside it, as
+// "name (旧).lrc" (fork, after the review of build-21: an .lrc of the
+// listener's, edited, had been taken for the one there).
 func moveFolderInto(old, dir string) {
 	if old == "" || dir == "" || downloadPathKey(old) == downloadPathKey(dir) {
 		return
@@ -41,18 +48,60 @@ func moveFolderInto(old, dir string) {
 	if err != nil || os.MkdirAll(dir, 0o755) != nil {
 		return
 	}
+	conflicts := 0
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
-		to := filepath.Join(dir, e.Name())
+		from, to := filepath.Join(old, e.Name()), filepath.Join(dir, e.Name())
 		if _, err := os.Stat(to); err == nil {
-			os.Remove(filepath.Join(old, e.Name())) // the same, or the newer, is there
-			continue
+			if sameFile(from, to) {
+				os.Remove(from) // the same is there
+				continue
+			}
+			to = keptBeside(to)
+			if to == "" {
+				continue // left where it is
+			}
+			conflicts++
 		}
-		os.Rename(filepath.Join(old, e.Name()), to)
+		os.Rename(from, to)
+	}
+	if conflicts > 0 {
+		netease.DiagNote("MOVE %s: %d file(s) of the same name, other, kept as (旧)", filepath.Base(dir), conflicts)
 	}
 	os.Remove(old) // only if empty
+}
+
+// sameFile is whether the files at a and b hold the same; false if either
+// cannot be read.
+func sameFile(a, b string) bool {
+	ia, err1 := os.Stat(a)
+	ib, err2 := os.Stat(b)
+	if err1 != nil || err2 != nil || ia.Size() != ib.Size() {
+		return false
+	}
+	x, err1 := os.ReadFile(a)
+	y, err2 := os.ReadFile(b)
+	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+}
+
+// keptBeside is a name beside path no file has, for one of the same name
+// kept: "name (旧).ext", "name (旧 2).ext"…; "" if none is free.
+func keptBeside(path string) string {
+	ext := filepath.Ext(path)
+	stem := strings.TrimSuffix(path, ext)
+	for i := 1; i < 100; i++ {
+		mark := " (旧)"
+		if i > 1 {
+			mark = fmt.Sprintf(" (旧 %d)", i)
+		}
+		p := stem + mark + ext
+		if _, err := os.Lstat(p); os.IsNotExist(err) {
+			return p
+		}
+	}
+	return ""
 }
 
 // moveSiblingFolders moves the cover and lyrics folders of the version

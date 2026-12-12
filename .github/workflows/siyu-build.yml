@@ -36,6 +36,11 @@ jobs:
         run: go vet ./internal/unlock ./internal/export ./internal/netease ./internal/app
       - name: Test the fork's packages
         run: go test ./internal/unlock ./internal/export
+      - name: Test the fork's own logic in the app
+        # The whole app's tests are the Test workflow's, run by hand; these
+        # are the fork's, which a release is not to go without.
+        run: go test ./internal/app -count=1 -run 'TestReview|TestLogReview|TestMatchWaits|TestUnlock|TestMoveFolder|TestLegacyLyrics|TestLyricsSaved|TestMatchTable|TestFindLocalDuplicates|TestDuplicatesApart|TestGroupNotice|TestPinLocalSongs'
+
       - name: Install NSIS, for the installer
         # The runner's own Ubuntu mirrors have failed to resolve at times:
         # another mirror then, as upstream's release does.
@@ -48,6 +53,9 @@ jobs:
             sudo apt-get update $opts && sudo apt-get install -y $opts nsis && exit 0
           done
           exit 1
+      - name: Note which build this is
+        # Read by the app (fork_build.go): in the log and under 关于.
+        run: echo "$GITHUB_RUN_NUMBER $(git rev-parse --short HEAD)" > internal/app/fork_build.txt
       - name: Build
         run: go tool mygo build -platform "windows/amd64"
       - name: Gather the installer

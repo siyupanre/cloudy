@@ -134,12 +134,41 @@ func (a *app) setDownloadFolder(dir string) {
 		a.redraw()
 		return
 	}
+	oldLyrics, oldCovers := a.lyricsFolder(), a.coverFolder()
 	a.settings.DownloadFolder = dir
+	a.followDownloadFolder(oldLyrics, oldCovers)
 	a.dl.pathDraft = a.downloadFolder()
 	a.dl.loaded, a.dl.items, a.dl.err = false, nil, ""
 	a.dl.rev++
 	a.loadDownloads(true)
 	a.redraw()
+}
+
+// followDownloadFolder has the lyrics and cover folders that are the
+// downloads folder's, not of the listener's choosing, follow it there:
+// the player and the covers taken out go to the new ones at once, and what
+// the old ones held moves along (fork, after the review of build-21: they
+// had gone on in the old folder until the app opened again).
+func (a *app) followDownloadFolder(oldLyrics, oldCovers string) {
+	var moves [][2]string
+	if a.settings.LyricsFolder == "" {
+		dir := a.lyricsFolder()
+		lyricsFolderNow.Store(&dir)
+		moves = append(moves, [2]string{oldLyrics, dir})
+	}
+	if a.settings.CoverFolder == "" {
+		dir := a.coverFolder()
+		a.dl.artDir, a.lib.artDir = dir, dir
+		moves = append(moves, [2]string{oldCovers, dir})
+		if a.lib.loaded {
+			a.scanLibraryLater()
+		}
+	}
+	go func() {
+		for _, m := range moves {
+			moveFolderInto(m[0], m[1])
+		}
+	}()
 }
 
 // loadDownloads reads what was saved, and, when asked, reads the folder too

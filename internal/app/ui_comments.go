@@ -36,7 +36,14 @@ type commentState struct {
 	newest    bool
 	swapped   bool           // the listener chose one or the other, which comes in
 	scrollNew ui.ScrollState // where the latest are scrolled to
+	// none is a song NetEase has no comments of: a file of the local
+	// music not matched to one (fork, after the review of build-21: it was
+	// asked for those of its own ID, which NetEase refused).
+	none bool
 }
+
+// noCommentsText is what shows of a song with no comments at NetEase.
+const noCommentsText = "匹配网易云歌曲后可查看评论"
 
 // commentViews are the drawer's two lists of comments.
 var commentViews = []string{"精彩", "最新"}
@@ -64,6 +71,12 @@ func (a *app) commentsFor(tr *netease.Track) *commentState {
 	cs := &a.comments
 	if cs.track != tr.ID {
 		*cs = commentState{track: tr.ID, thread: tr.Thread()}
+		if tr.ID <= 0 && tr.ProgramID <= 0 {
+			// Nothing to ask: what the last song's were go, and none
+			// load.
+			cs.thread, cs.none, cs.loaded = "", true, true
+			return cs
+		}
 		a.loadComments(cs)
 	}
 	return cs
@@ -71,7 +84,7 @@ func (a *app) commentsFor(tr *netease.Track) *commentState {
 
 // loadComments loads the next page of comments of cs.
 func (a *app) loadComments(cs *commentState) {
-	if cs.loading {
+	if cs.loading || cs.none || cs.thread == "" {
 		return
 	}
 	thread, offset := cs.thread, len(cs.latest)
@@ -202,6 +215,13 @@ type commentKey struct {
 // in the drawer's ink.
 func (a *app) commentsPane(c *ui.Context, cs *commentState) {
 	ink := a.cmInk()
+	if cs.none {
+		ui.Column(c).Grow(1).Center().Gap(14).Children(func() {
+			ui.Icon(c, iconComment).Size(40, 40).TextColor(ink.Alpha(0.3))
+			ui.Text(c, noCommentsText).FontSize(15).TextColor(ink.Alpha(0.5))
+		})
+		return
+	}
 	a.commentComposer(c, cs)
 	if len(cs.hot) == 0 && len(cs.latest) == 0 {
 		if cs.loading || !cs.loaded && cs.err == "" {

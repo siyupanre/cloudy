@@ -702,14 +702,24 @@ func (j *job) playlists(out string) (string, error) {
 	var pRows, sRows []map[string]string
 	var details []map[string]any
 	var failures []string
-	save := func() error {
-		if err := writeCSV(filepath.Join(out, "所有歌单.csv"), playlistColumns, pRows, true); err != nil {
+	broken := 0 // playlists not got at all, of those in failures
+	// The summaries of this run go to a folder of their own as it goes,
+	// and over the backup only once whole (fork, after the review of
+	// build-21: a second export whose details failed, or that was stopped,
+	// had replaced a whole backup with an empty one). The playlists' own
+	// files, each written once got, and the cache, are as before.
+	stage := filepath.Join(cacheDir, "本次进度")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		return "", err
+	}
+	save := func(dir string) error {
+		if err := writeCSV(filepath.Join(dir, "所有歌单.csv"), playlistColumns, pRows, true); err != nil {
 			return err
 		}
-		if err := writeCSV(filepath.Join(out, "所有歌曲.csv"), songColumns, sRows, true); err != nil {
+		if err := writeCSV(filepath.Join(dir, "所有歌曲.csv"), songColumns, sRows, true); err != nil {
 			return err
 		}
-		if err := writeJSON(filepath.Join(out, "歌单备份.json"), map[string]any{
+		if err := writeJSON(filepath.Join(dir, "歌单备份.json"), map[string]any{
 			"导出时间": isoLocal(time.Now().UnixMilli()), "昵称": nickname,
 			"歌单数": len(pRows), "歌曲条目数": len(sRows), "歌单": details,
 			"失败记录": nonNil(failures), "归属信息不明的歌单": nonNil(unknown),
@@ -723,13 +733,15 @@ func (j *job) playlists(out string) (string, error) {
 		if len(failures) > 0 {
 			notes = append(notes, "以下歌单获取失败或不完整，已保存其他歌单的结果；修复后重新导出即可继续：\n"+strings.Join(failures, "\n"))
 		}
-		warn := filepath.Join(out, "注意_导出不完整.txt")
+		warn := filepath.Join(dir, "注意_导出不完整.txt")
 		if len(notes) > 0 {
 			return writeText(warn, strings.Join(notes, "\n\n"), false)
 		}
 		os.Remove(warn)
 		return nil
 	}
+	_, statErr := os.Stat(filepath.Join(out, "歌单备份.json"))
+	hadBackup := statErr == nil
 
 	for i, p := range owned {
 		pid := str(p["id"])
@@ -738,12 +750,14 @@ func (j *job) playlists(out string) (string, error) {
 		pl, recs, count, err := j.onePlaylist(p, cacheDir)
 		if err != nil {
 			if errors.Is(err, ErrStopped) || j.ctx.Err() != nil {
-				save()
+				save(stage)
+				j.logf("已停止；上次完整的汇总备份没有改动")
 				return out, ErrStopped
 			}
 			failures = append(failures, fmt.Sprintf("%s (ID=%s)：%v", name, pid, err))
+			broken++
 			j.logf("  [未完成] %v", err)
-			if err := save(); err != nil {
+			if err := save(stage); err != nil {
 				return "", err
 			}
 			continue
@@ -780,11 +794,26 @@ func (j *job) playlists(out string) (string, error) {
 			failures = append(failures, fmt.Sprintf("%s (ID=%s)：标称 %d，保留 %d，歌曲资料缺失 %d", name, pid, count, len(rows), missing))
 		}
 		j.logf("  已处理 %d 首；缺少歌曲资料 %d 首", len(rows), missing)
-		if err := save(); err != nil {
+		if err := save(stage); err != nil {
 			return "", err
 		}
 	}
 	j.logf("导出歌单 %d/%d 个；歌曲记录 %d 条", len(pRows), len(owned), len(sRows))
+	switch {
+	case len(pRows) == 0:
+		// Not one got: the backup there was stays.
+		return out, fail("%d 个歌单都没有获取到，上次的汇总备份保持不变；稍后再导出一次即可", len(owned))
+	case broken > 0 && hadBackup:
+		// Some not got at all: the backup there was, whole, stays, and
+		// this run's waits in the cache's folder, for the next to finish.
+		j.logf("有 %d 个歌单没有获取到，上次的汇总备份保持不变；这次的结果在「_断点续传/本次进度」，再导出一次会接着取", broken)
+		return out, fail("%d 个歌单没有获取到，上次的汇总备份保持不变；再导出一次会接着取，已获取的不会重新抓取", broken)
+	}
+	// Whole, or the first backup there is: it goes in place.
+	if err := save(out); err != nil {
+		return "", err
+	}
+	os.RemoveAll(stage)
 	if len(failures) > 0 || len(unknown) > 0 {
 		j.logf("有未完成的条目，详见「注意_导出不完整.txt」；再导出一次可以继续，已缓存的不会重新抓取")
 	}

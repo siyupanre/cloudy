@@ -17,7 +17,7 @@ import (
 // named as the file, and read back from there; a file with an .lrc of its
 // own beside it has nothing saved.
 func TestLyricsSavedInFolder(t *testing.T) {
-	defer func() { player.LyricsFolder, player.LyricsShown = nil, nil }()
+	defer func() { player.LyricsFolder, player.LyricsShown, player.LyricsNameShared = nil, nil, nil }()
 	music, folder := t.TempDir(), t.TempDir()
 	song := filepath.Join(music, "色彩 - 坂本真綾.mp3")
 	own := filepath.Join(music, "own.mp3")
@@ -32,7 +32,7 @@ func TestLyricsSavedInFolder(t *testing.T) {
 	tr := netease.Track{ID: 30284543, Name: "色彩", LocalPath: song, Duration: 273000}
 	a.saveShownLyrics(tr, lines)
 	a.saveShownLyrics(netease.Track{ID: -2, LocalPath: own, Duration: 5000}, lines)
-	saved := filepath.Join(folder, "色彩 - 坂本真綾.lrc")
+	saved := player.SavedLyricsPath(song)
 	var b []byte
 	for i := 0; i < 100; i++ {
 		if b, _ = os.ReadFile(saved); len(b) > 0 {
@@ -44,7 +44,7 @@ func TestLyricsSavedInFolder(t *testing.T) {
 		t.Fatalf("saved: %q", b)
 	}
 	time.Sleep(100 * time.Millisecond)
-	if _, err := os.Stat(filepath.Join(folder, "own.lrc")); err == nil {
+	if _, err := os.Stat(player.SavedLyricsPath(own)); err == nil {
 		t.Error("saved lyrics of a file with its own .lrc")
 	}
 	if got, _ := player.FetchLyrics(netease.Track{ID: -1, LocalPath: song}, nil); len(got) < 2 || got[0].Text != "一行" {
@@ -99,5 +99,30 @@ func TestMoveFolderInto(t *testing.T) {
 	}
 	if _, err := os.Stat(old); err == nil {
 		t.Error("the old folder is still there, emptied")
+	}
+}
+
+// Lyrics saved under a file's name alone, by a build before, are read for
+// it while no other file of the local music has its name; two files of one
+// name, in two albums, read none of them, and save their own apart (fork).
+func TestLegacyLyricsOnlyForAOneName(t *testing.T) {
+	defer func() { player.LyricsFolder, player.LyricsShown, player.LyricsNameShared = nil, nil, nil }()
+	music, folder := t.TempDir(), t.TempDir()
+	a := newTestApp()
+	a.settings.LyricsFolder = folder
+	a.useLyricsFolder()
+	one := filepath.Join(music, "A", "01.mp3")
+	other := filepath.Join(music, "B", "01.flac")
+	os.WriteFile(filepath.Join(folder, "01.lrc"), []byte("[00:01.00]old words\n[00:03.00]more\n"), 0o644)
+	noteLyricsNames([]download.Item{{Path: one}})
+	if got, _ := player.FetchLyrics(netease.Track{ID: -1, LocalPath: one}, nil); len(got) == 0 || got[0].Text != "old words" {
+		t.Errorf("the one file of the name: %+v", got)
+	}
+	noteLyricsNames([]download.Item{{Path: one}, {Path: other}})
+	if got, _ := player.FetchLyrics(netease.Track{ID: -2, LocalPath: other}, nil); len(got) > 0 {
+		t.Errorf("another file of the name took them: %+v", got)
+	}
+	if player.SavedLyricsPath(one) == player.SavedLyricsPath(other) {
+		t.Error("two files of one name save to one place")
 	}
 }

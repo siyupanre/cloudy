@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"netease-music-mygo/internal/download"
 	"netease-music-mygo/internal/local"
 	"netease-music-mygo/internal/lyrics"
 	"netease-music-mygo/internal/netease"
@@ -24,6 +25,25 @@ import (
 
 // lyricsFolderNow is the folder, for the player, off the main thread.
 var lyricsFolderNow atomic.Pointer[string]
+
+// lyricsNames counts the files of the local music by their names, for the
+// player, off the main thread: lyrics saved under a name alone, by a build
+// before, are a file's only while no other has its name (fork).
+var lyricsNames atomic.Pointer[map[string]int]
+
+// lyricsNameKey is the name of the file at path, as lyricsNames counts it.
+func lyricsNameKey(path string) string {
+	return strings.ToLower(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+}
+
+// noteLyricsNames counts the names of items, the local music.
+func noteLyricsNames(items []download.Item) {
+	m := make(map[string]int, len(items))
+	for _, it := range items {
+		m[lyricsNameKey(it.Path)]++
+	}
+	lyricsNames.Store(&m)
+}
 
 // lyricsFolder is where the lyrics of local files are saved.
 func (a *app) lyricsFolder() string {
@@ -46,6 +66,10 @@ func (a *app) useLyricsFolder() {
 	}
 	player.LyricsShown = func(t netease.Track, lines []lyrics.Line) {
 		a.post(func() { a.saveShownLyrics(t, lines) })
+	}
+	player.LyricsNameShared = func(path string) bool {
+		m := lyricsNames.Load()
+		return m == nil || (*m)[lyricsNameKey(path)] > 1
 	}
 }
 

@@ -2,6 +2,8 @@ package player
 
 import (
 	"context"
+	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -239,8 +241,13 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 				return lines, nil
 			}
 		}
-		// Lyrics saved of it before, in the listener's lyrics folder (fork).
-		if path := SavedLyricsPath(t.LocalPath); path != "" {
+		// Lyrics saved of it before, in the listener's lyrics folder (fork):
+		// under its own name, or, saved by a build before that, under the
+		// file's name alone, while no other file has that name.
+		for _, path := range []string{SavedLyricsPath(t.LocalPath), legacyLyricsPath(t.LocalPath)} {
+			if path == "" {
+				continue
+			}
 			if b, e := os.ReadFile(path); e == nil {
 				if lines := lyrics.FromText(string(b)); len(lines) > 0 {
 					return lines, nil
@@ -261,16 +268,40 @@ func FetchLyrics(t netease.Track, of func(id int64) (netease.LyricTexts, error))
 var LyricsFolder func() string
 
 // SavedLyricsPath is where the lyrics of the file at path are saved in
-// LyricsFolder, "" without one.
+// LyricsFolder, "" without one: named as the file, with a mark of its whole
+// path, for two files of one name, in two albums, not to share them (fork,
+// after the review of build-21), as "01 [3fa2c1d0].lrc".
 func SavedLyricsPath(path string) string {
-	if LyricsFolder == nil || path == "" {
-		return ""
-	}
-	dir := LyricsFolder()
+	dir := lyricsDir(path)
 	if dir == "" {
 		return ""
 	}
+	h := fnv.New32a()
+	h.Write([]byte(strings.ToLower(filepath.Clean(path))))
+	return filepath.Join(dir, fmt.Sprintf("%s [%08x].lrc", strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)), h.Sum32()))
+}
+
+// LyricsNameShared, if set, reports whether another file of the local
+// music has the name of the file at path: then lyrics saved under the name
+// alone, as builds before saved them, are not taken for its (fork).
+var LyricsNameShared func(path string) bool
+
+// legacyLyricsPath is where a build before saved the lyrics of the file at
+// path, named as the file alone; "" where another file has its name, or
+// that cannot be told.
+func legacyLyricsPath(path string) string {
+	dir := lyricsDir(path)
+	if dir == "" || LyricsNameShared == nil || LyricsNameShared(path) {
+		return ""
+	}
 	return filepath.Join(dir, strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))+".lrc")
+}
+
+func lyricsDir(path string) string {
+	if LyricsFolder == nil || path == "" {
+		return ""
+	}
+	return LyricsFolder()
 }
 
 // LyricsShown, if set, is told the lyrics a file of the listener's own, t,

@@ -159,17 +159,37 @@ func (a *app) libFileActions(tr netease.Track) []menuAction {
 // as its tags say again, and no matching gives it another song.
 func (a *app) undoLocalMatch(it download.Item) {
 	a.loadLocalMatches()
+	was, had := a.lmatch.found[it.Path]
 	a.lmatch.found[it.Path] = localMatchEntry{Size: it.Size, At: time.Now().Unix(), By: matchUndone}
-	a.saveLocalMatches()
+	if a.saveLocalMatches() != nil {
+		a.putMatchBack(it.Path, was, had)
+		a.toast = "无法保存，歌曲信息没有还原"
+		return
+	}
 	a.refreshLocalTracks()
 	a.toast = "已还原歌曲信息：" + it.Track.Name
+}
+
+// putMatchBack has the file at path matched as it was, its new match not
+// kept (fork).
+func (a *app) putMatchBack(path string, was localMatchEntry, had bool) {
+	if had {
+		a.lmatch.found[path] = was
+	} else {
+		delete(a.lmatch.found, path)
+	}
 }
 
 // setLocalMatch matches the file of it to song, as the listener chose.
 func (a *app) setLocalMatch(it download.Item, song netease.Track) {
 	a.loadLocalMatches()
+	was, had := a.lmatch.found[it.Path]
 	a.lmatch.found[it.Path] = localMatchEntry{ID: song.ID, Size: it.Size, At: time.Now().Unix(), By: matchByHand, Song: infoOf(song)}
-	a.saveLocalMatches()
+	if a.saveLocalMatches() != nil {
+		a.putMatchBack(it.Path, was, had)
+		a.toast = "无法保存，没有匹配"
+		return
+	}
 	a.refreshLocalTracks()
 	a.toast = "已匹配：" + song.Name + " - " + song.ArtistNames()
 }

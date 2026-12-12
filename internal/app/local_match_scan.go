@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,6 +61,9 @@ type localMatchState struct {
 	hits    int
 	cancel  context.CancelFunc
 	last    string // how the last run ended, for the listener
+	// waiting is till when the run waits, NetEase having said it asks too
+	// often (fork).
+	waiting time.Time
 	// importing is a match table being checked (local_tables.go), and
 	// imported how the last one went.
 	importing bool
@@ -96,7 +100,14 @@ func (a *app) loadLocalMatches() {
 	a.lmatch.found = map[string]localMatchEntry{}
 	if path := localMatchFile(); path != "" {
 		if b, err := os.ReadFile(path); err == nil {
-			json.Unmarshal(b, &a.lmatch.found)
+			if err := json.Unmarshal(b, &a.lmatch.found); err != nil {
+				// Unreadable: kept aside as it is, not written over by the
+				// next save (fork).
+				a.lmatch.found = map[string]localMatchEntry{}
+				aside := path + ".broken-" + time.Now().Format("20060102-150405")
+				os.WriteFile(aside, b, 0o644)
+				netease.DiagNote("MATCH %s unreadable, kept as %s: %v", filepath.Base(path), filepath.Base(aside), err)
+			}
 		}
 	}
 	if a.lmatch.found == nil {
@@ -104,14 +115,21 @@ func (a *app) loadLocalMatches() {
 	}
 }
 
-func (a *app) saveLocalMatches() {
+// saveLocalMatches writes the matches; the error is that of writing them
+// (fork: it went unsaid, and what had not been kept was said taken).
+func (a *app) saveLocalMatches() error {
 	path := localMatchFile()
 	if path == "" {
-		return
+		return nil
 	}
-	if b, err := json.Marshal(a.lmatch.found); err == nil {
-		writeFileAtomic(path, b, 0o644)
+	b, err := json.Marshal(a.lmatch.found)
+	if err == nil {
+		err = writeFileAtomic(path, b, 0o644)
 	}
+	if err != nil {
+		netease.DiagNote("MATCH saving %s: %v", filepath.Base(path), err)
+	}
+	return err
 }
 
 // localMatchFor is the NetEase song matching found the file at path, of
@@ -169,11 +187,20 @@ func (a *app) startLocalMatch(again bool) {
 	a.lmatch.done, a.lmatch.all, a.lmatch.hits = 0, len(todo), 0
 	gen := a.accountGen
 	go func() {
-		for i, it := range todo {
+		limited := false // NetEase said too often, and went on saying it
+		for i := 0; i < len(todo); i++ {
+			it := todo[i]
 			if ctx.Err() != nil {
 				break
 			}
-			song, asked := matchOneLocal(ctx, it)
+			song, asked, held := matchPaced(ctx, it, func(d time.Duration) {
+				a.post(func() { a.lmatch.waiting = time.Now().Add(d) })
+			})
+			a.post(func() { a.lmatch.waiting = time.Time{} })
+			if held {
+				limited = true
+				break
+			}
 			a.post(func() {
 				a.lmatch.done = i + 1
 				if !asked || gen != a.accountGen {
@@ -202,14 +229,21 @@ func (a *app) startLocalMatch(again bool) {
 		a.post(func() {
 			stopped := ctx.Err() != nil
 			cancel()
-			a.lmatch.running, a.lmatch.cancel = false, nil
+			a.lmatch.running, a.lmatch.cancel, a.lmatch.waiting = false, nil, time.Time{}
 			a.saveLocalMatches()
 			a.refreshLocalTracks()
+			left := a.lmatch.all - a.lmatch.done
 			a.lmatch.last = fmt.Sprintf("匹配到 %d 首", a.lmatch.hits)
-			if stopped {
+			msg := fmt.Sprintf("本地音乐匹配完成：%d 个文件中匹配到 %d 首", a.lmatch.done, a.lmatch.hits)
+			switch {
+			case limited:
+				a.lmatch.last = fmt.Sprintf("网易云提示操作频繁，已暂停；匹配到 %d 首，%d 个待继续", a.lmatch.hits, left)
+				msg = fmt.Sprintf("网易云提示操作频繁，已暂停：完成 %d 个（匹配到 %d 首），还有 %d 个没试，过一阵选「匹配新加的文件」会接着匹配", a.lmatch.done, a.lmatch.hits, left)
+			case stopped:
 				a.lmatch.last = fmt.Sprintf("已停止，匹配到 %d 首", a.lmatch.hits)
+				msg = fmt.Sprintf("已停止：完成 %d 个（匹配到 %d 首），还有 %d 个没试", a.lmatch.done, a.lmatch.hits, left)
 			}
-			a.say("local-match", fmt.Sprintf("本地音乐匹配完成：%d 个文件中匹配到 %d 首", a.lmatch.done, a.lmatch.hits))
+			a.say("local-match", msg)
 			a.redraw()
 		})
 	}()
@@ -222,8 +256,61 @@ func (a *app) stopLocalMatch() {
 }
 
 // matchOneLocal asks NetEase which song it is. asked is false when NetEase
-// could not be asked: then nothing is learnt.
+// could not be asked, or not to the end, as when it was stopped: then
+// nothing is learnt.
 func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, asked bool) {
+	song, asked, _ = matchOneLocalErr(ctx, it)
+	return song, asked
+}
+
+// matchBackoff are the waits, one after another, when NetEase says the
+// matching asks too often.
+var matchBackoff = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute}
+
+// searchPace is how long apart the searches of matching go, at least, for
+// NetEase not to find them too often (the user's log, 12 月 11 日: 21
+// refused in a row).
+var searchPace = 1200 * time.Millisecond
+
+var lastSearch time.Time // of matching's goroutine alone
+
+// rateLimited is whether err is NetEase saying it is asked too often.
+func rateLimited(err error) bool {
+	var r *netease.RefusedError
+	return errors.As(err, &r) && (r.Code == 405 || strings.Contains(r.Msg, "频繁"))
+}
+
+// matchPaced is matchOneLocal, NetEase saying it is asked too often waited
+// for: a while, longer each time, and the file asked again (fork, after the
+// review of build-21: a run had gone on asking, refused each time). held is
+// it still saying so past the last wait: the run stops there, the files
+// left, this one too, for the next run to go on with. waiting is told of
+// each wait as it starts.
+func matchPaced(ctx context.Context, it download.Item, waiting func(time.Duration)) (song *netease.Track, asked, held bool) {
+	song, asked, err := matchOneLocalErr(ctx, it)
+	for _, d := range matchBackoff {
+		if !rateLimited(err) || ctx.Err() != nil {
+			break
+		}
+		netease.DiagNote("MATCH NetEase says too often: waiting %v", d)
+		if waiting != nil {
+			waiting(d)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, false
+		case <-time.After(d):
+		}
+		song, asked, err = matchOneLocalErr(ctx, it)
+	}
+	if rateLimited(err) {
+		return nil, false, true
+	}
+	return song, asked, false
+}
+
+// matchOneLocalErr is matchOneLocal, with why it could not ask.
+func matchOneLocalErr(ctx context.Context, it download.Item) (song *netease.Track, asked bool, err error) {
 	tr := it.Track
 	sum := ""
 	if f, err := os.Open(it.Path); err == nil {
@@ -252,7 +339,7 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 		cand, err := matchLocal(ctx, r.title, tr.Album.Name, artists, float64(tr.Duration)/1000, sum)
 		if err != nil {
 			netease.DiagNote("MATCH %s: %v", filepath.Base(it.Path), err)
-			return nil, false
+			return nil, false, err
 		}
 		read := tr
 		read.Name, read.Artists = r.title, nil
@@ -263,8 +350,11 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 			read.Artists = tr.Artists
 		}
 		if cand != nil && cand.ID > 0 && localMatchAgrees(read, *cand) {
-			return cand, true
+			return cand, true, nil
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err() // stopped before it was all asked
 	}
 	// Not matched: searched for by its name, the two likeliest readings
 	// of it, and taken only where songmatch is sure (its title and an
@@ -277,10 +367,18 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 		if r.artist == "" {
 			continue // never sure without an artist
 		}
+		if wait := searchPace - time.Since(lastSearch); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, false, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		lastSearch = time.Now()
 		m, err := findSong(ctx, songmatch.Query{Title: r.title, Artist: r.artist, Duration: time.Duration(tr.Duration) * time.Millisecond})
 		if err != nil {
 			netease.DiagNote("MATCH %s: search: %v", filepath.Base(it.Path), err)
-			return nil, false // asked again another time
+			return nil, false, err // asked again another time
 		}
 		if m.Confidence != songmatch.Sure || m.Track == nil || m.Track.ID <= 0 {
 			continue
@@ -290,9 +388,12 @@ func matchOneLocal(ctx context.Context, it download.Item) (song *netease.Track, 
 		}
 		netease.DiagNote("MATCH %s: found by search: %d %s", filepath.Base(it.Path), m.Track.ID, m.Track.Name)
 		song := *m.Track
-		return &song, true
+		return &song, true, nil
 	}
-	return nil, true
+	if ctx.Err() != nil {
+		return nil, false, ctx.Err()
+	}
+	return nil, true, nil
 }
 
 // localMatchAgrees is whether NetEase's song is the file's: as long, to 3
@@ -324,7 +425,11 @@ func localMatchAgrees(file, song netease.Track) bool {
 func (a *app) localMatchRow(k *settingsKit) {
 	desc := "像网易云客户端的「匹配音乐」：把本地音乐里认不出是哪首歌的文件（没有标签的、由 NCM 转出的）发给网易云识别一次并记住，之后歌单里的这些歌直接用本地文件播放。只发送歌名、歌手、专辑、时长和文件的 MD5"
 	if a.lmatch.running {
-		k.rowOf(settingRow{label: "匹配本地音乐", desc: fmt.Sprintf("匹配中 %d/%d", a.lmatch.done, a.lmatch.all), keep: true, tip: desc}, func() {
+		shown := fmt.Sprintf("匹配中 %d/%d", a.lmatch.done, a.lmatch.all)
+		if time.Now().Before(a.lmatch.waiting) {
+			shown += "，网易云提示操作频繁，稍等片刻后自动继续"
+		}
+		k.rowOf(settingRow{label: "匹配本地音乐", desc: shown, keep: true, tip: desc}, func() {
 			if k.button("local-match-stop", "停止", nil, false, true).Clicked() {
 				a.stopLocalMatch()
 			}

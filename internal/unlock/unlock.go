@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,23 @@ var (
 	ErrPageFailed = errors.New("unlock: music.163.com did not open")
 	// ErrSignedOut is the website not taking the session it was given.
 	ErrSignedOut = errors.New("unlock: the website did not take the session")
+	// The rest tell apart what ErrPageFailed once said of all (fork).
+	// ErrBrowserStart is the browser not starting, or not answering.
+	ErrBrowserStart = errors.New("unlock: the browser did not start")
+	// ErrBrowserGone is the browser closing, or its connection, midway.
+	ErrBrowserGone = errors.New("unlock: the browser closed midway")
+	// ErrPageSlow is the website answering, its page not done loading in
+	// time.
+	ErrPageSlow = errors.New("unlock: music.163.com answered, but did not finish loading")
+	// ErrSiteDown is the website answering with an error, as 503.
+	ErrSiteDown = errors.New("unlock: music.163.com answered with an error")
+	// ErrUnverified is the page done, whom it took, or whether the
+	// requests went with the address, untold: the refresh may not have
+	// done anything.
+	ErrUnverified = errors.New("unlock: the page opened, but the refresh could not be checked")
+	// ErrWrongAccount is the website taking the session for another
+	// account than the app's.
+	ErrWrongAccount = errors.New("unlock: the website took another account")
 )
 
 // Options say how a refresh goes.
@@ -54,6 +72,10 @@ type Options struct {
 	Pattern   string   // the requests that get the header
 	ExtraArgs []string // more arguments for the browser, for tests
 	Log       func(string)
+
+	// AccountID is the app's account, which the website must take the
+	// session for; 0 for any.
+	AccountID int64
 
 	Timeout time.Duration // the whole refresh; a minute if zero
 	Idle    time.Duration // quiet this long, the page is done loading
@@ -114,11 +136,20 @@ func FindBrowser() string {
 var running sync.Mutex
 
 // Refresh opens the website once, as the extension would, and closes it.
-func Refresh(ctx context.Context, o Options) (*Result, error) {
+func Refresh(ctx context.Context, o Options) (res *Result, err error) {
 	if !running.TryLock() {
 		return nil, errors.New("unlock: already refreshing")
 	}
 	defer running.Unlock()
+	// Each refresh's lines in the log go under an ID of its own, short
+	// lived, to tell one's from another's (fork).
+	attempt := fmt.Sprintf("%04x", rand.IntN(1<<16))
+	began := time.Now()
+	defer func() {
+		if err != nil && o.Log != nil {
+			o.Log(fmt.Sprintf("[%s] failed after %.1fs: %v", attempt, time.Since(began).Seconds(), err))
+		}
+	}()
 
 	if !ValidIP(o.IP) {
 		return nil, fmt.Errorf("unlock: %q is not an IPv4 address", o.IP)
@@ -140,7 +171,7 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	}
 	logf := func(format string, args ...any) {
 		if o.Log != nil {
-			o.Log(fmt.Sprintf(format, args...))
+			o.Log("[" + attempt + "] " + fmt.Sprintf(format, args...))
 		}
 	}
 	browser := o.Browser
@@ -204,7 +235,7 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 	ws, err := dialWS("127.0.0.1:"+port, path, 10*time.Second)
 	if err != nil {
 		cmd.Process.Kill()
-		return nil, fmt.Errorf("unlock: DevTools: %w", err)
+		return nil, fmt.Errorf("%w: DevTools: %w", ErrBrowserStart, err)
 	}
 	c := newCDP(ws)
 	defer c.close()
@@ -215,21 +246,19 @@ func Refresh(ctx context.Context, o Options) (*Result, error) {
 		done()
 	}()
 
-	res, err := visit(ctx, c, o, home, logf)
-	if err != nil {
-		return nil, err
-	}
-	return res, nil
+	// The browser's own time, apart from its closing after.
+	defer func() { logf("browser done after %.1fs", time.Since(began).Seconds()) }()
+	return visit(ctx, c, o, home, logf)
 }
 
 // errProfileInUse is a browser that closed as soon as it started: another,
 // on the same profile, took what it was to open.
-var errProfileInUse = errors.New("unlock: the browser closed at once (is the profile open elsewhere?)")
+var errProfileInUse = fmt.Errorf("%w: it closed at once (is the profile open elsewhere?)", ErrBrowserStart)
 
 // errStuck is a browser still running portWait on, its DevTools port
 // untold: stuck on the profile, or on a window it shows out of sight
 // (fork).
-var errStuck = errors.New("unlock: the browser did not tell its DevTools port")
+var errStuck = fmt.Errorf("%w: it did not tell its DevTools port", ErrBrowserStart)
 
 // portWait is how long one try at starting the browser waits for its port.
 const portWait = 15 * time.Second
@@ -335,7 +364,7 @@ func waitPortFile(ctx context.Context, file string, exited <-chan struct{}, grac
 		case <-gone:
 			return "", "", errProfileInUse
 		case <-ctx.Done():
-			return "", "", fmt.Errorf("unlock: the browser did not start: %w", ctx.Err())
+			return "", "", fmt.Errorf("%w: %w", ErrBrowserStart, ctx.Err())
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
@@ -381,13 +410,38 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	sid := attached.SessionID
 	call := func(method string, params, out any) error { return c.call(ctx, sid, method, params, out) }
 
+	// What the page did, as its events tell (fork, after the review of
+	// build-21): which document is the page's own, how it answered, how far
+	// it got, and what it still waits for, so that a refresh that cannot
+	// finish ends at once, with why, and one that only timed out says how
+	// far it got.
 	var (
-		mu       sync.Mutex
-		tagged   int
-		inflight = map[string]bool{}
-		lastSeen = time.Now()
-		loaded   = make(chan struct{}, 8)
+		mu         sync.Mutex
+		tagged     int
+		continuing int                   // requests paused, not yet sent on
+		inflight   = map[string]string{} // request ID: its host
+		lastSeen   = time.Now()
+		navSent    bool // events from before the page was asked for are not its
+		docs       = map[string]*pageDoc{}
+		domAt      time.Duration
+		loadAt     time.Duration
+		failed     = make(chan error, 1)
+		started    = time.Now()
 	)
+	fail := func(err error) {
+		select {
+		case failed <- err:
+		default:
+		}
+	}
+	doc := func(id string) *pageDoc {
+		d := docs[id]
+		if d == nil {
+			d = &pageDoc{}
+			docs[id] = d
+		}
+		return d
+	}
 	stop := c.on(func(method string, params json.RawMessage, session string) {
 		if session != sid {
 			return
@@ -404,8 +458,16 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 			if json.Unmarshal(params, &p) != nil {
 				return
 			}
+			mu.Lock()
+			continuing++
+			mu.Unlock()
 			// Answered from another goroutine: this one reads the replies.
 			go func() {
+				defer func() {
+					mu.Lock()
+					continuing--
+					mu.Unlock()
+				}()
 				if skipped[p.ResourceType] {
 					c.call(ctx, sid, "Fetch.failRequest", map[string]any{"requestId": p.RequestID, "errorReason": "BlockedByClient"}, nil)
 					return
@@ -417,29 +479,94 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 					}
 				}
 				headers = append(headers, map[string]string{"name": "X-Real-IP", "value": o.IP})
-				mu.Lock()
-				tagged++
-				mu.Unlock()
-				c.call(ctx, sid, "Fetch.continueRequest", map[string]any{"requestId": p.RequestID, "headers": headers}, nil)
+				err := c.call(ctx, sid, "Fetch.continueRequest", map[string]any{"requestId": p.RequestID, "headers": headers}, nil)
+				if err == nil {
+					mu.Lock()
+					tagged++ // only once it went, with the address
+					mu.Unlock()
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				// Not sent on, it would hang the page: sent on as it was.
+				if c.call(ctx, sid, "Fetch.continueRequest", map[string]any{"requestId": p.RequestID}, nil) == nil || ctx.Err() != nil {
+					return
+				}
+				if p.ResourceType == "Document" {
+					fail(fmt.Errorf("%w: the page's request could not go on: %v", ErrPageFailed, err))
+				}
 			}()
-		case "Network.requestWillBeSent", "Network.loadingFinished", "Network.loadingFailed":
+		case "Network.requestWillBeSent":
 			var p struct {
 				RequestID string `json:"requestId"`
+				LoaderID  string `json:"loaderId"`
+				FrameID   string `json:"frameId"`
+				Type      string `json:"type"`
+				Request   struct {
+					URL string `json:"url"`
+				} `json:"request"`
 			}
 			json.Unmarshal(params, &p)
 			mu.Lock()
-			if method == "Network.requestWillBeSent" {
-				inflight[p.RequestID] = true
-			} else {
-				delete(inflight, p.RequestID)
+			inflight[p.RequestID] = hostOf(p.Request.URL)
+			if p.Type == "Document" {
+				d := doc(p.RequestID)
+				d.loader, d.frame = p.LoaderID, p.FrameID
 			}
 			lastSeen = time.Now()
 			mu.Unlock()
-		case "Page.loadEventFired":
-			select {
-			case loaded <- struct{}{}:
-			default:
+		case "Network.responseReceived":
+			var p struct {
+				RequestID string `json:"requestId"`
+				LoaderID  string `json:"loaderId"`
+				FrameID   string `json:"frameId"`
+				Type      string `json:"type"`
+				Response  struct {
+					Status int `json:"status"`
+				} `json:"response"`
 			}
+			json.Unmarshal(params, &p)
+			if p.Type != "Document" {
+				return
+			}
+			mu.Lock()
+			d := doc(p.RequestID)
+			if p.LoaderID != "" {
+				d.loader = p.LoaderID
+			}
+			if p.FrameID != "" {
+				d.frame = p.FrameID
+			}
+			d.status = p.Response.Status
+			mu.Unlock()
+		case "Network.loadingFinished", "Network.loadingFailed":
+			var p struct {
+				RequestID string `json:"requestId"`
+				Type      string `json:"type"`
+				ErrorText string `json:"errorText"`
+				Canceled  bool   `json:"canceled"`
+			}
+			json.Unmarshal(params, &p)
+			mu.Lock()
+			delete(inflight, p.RequestID)
+			lastSeen = time.Now()
+			if method == "Network.loadingFailed" && p.Type == "Document" && !p.Canceled {
+				doc(p.RequestID).failed = orText(p.ErrorText, "failed")
+			}
+			mu.Unlock()
+		case "Page.domContentEventFired":
+			mu.Lock()
+			if navSent && domAt == 0 {
+				domAt = time.Since(started)
+			}
+			mu.Unlock()
+		case "Page.loadEventFired":
+			mu.Lock()
+			if navSent && loadAt == 0 {
+				loadAt = time.Since(started)
+			}
+			mu.Unlock()
 		}
 	})
 	defer stop()
@@ -486,19 +613,107 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	}
 
 	logf("opening %s", o.Home)
+	mu.Lock()
+	navSent, started = true, time.Now()
+	mu.Unlock()
 	var nav struct {
+		FrameID   string `json:"frameId"`
+		LoaderID  string `json:"loaderId"`
 		ErrorText string `json:"errorText"`
 	}
 	if err := call("Page.navigate", map[string]any{"url": o.Home}, &nav); err != nil {
-		return nil, err
+		return nil, gone(c, fmt.Errorf("%w: %w", ErrPageFailed, err))
 	}
 	if nav.ErrorText != "" {
 		return nil, fmt.Errorf("%w: %s", ErrPageFailed, nav.ErrorText)
 	}
-	select {
-	case <-loaded:
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%w: %v", ErrPageFailed, ctx.Err())
+	// The page's own document: the one of the loader the navigation
+	// started, or, a browser that tells none, of the frame it opened in.
+	mainDoc := func() *pageDoc {
+		var best *pageDoc
+		for _, d := range docs {
+			switch {
+			case nav.LoaderID != "" && d.loader == nav.LoaderID:
+				return d
+			case nav.LoaderID == "" && (nav.FrameID == "" || d.frame == nav.FrameID):
+				best = d
+			}
+		}
+		return best
+	}
+	// How far it got, for a refresh that ran out of time.
+	progress := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		var parts []string
+		if d := mainDoc(); d != nil && d.status > 0 {
+			parts = append(parts, fmt.Sprintf("page answered HTTP %d", d.status))
+		} else {
+			parts = append(parts, "page not answered")
+		}
+		if domAt > 0 {
+			parts = append(parts, fmt.Sprintf("DOM ready at %.1fs", domAt.Seconds()))
+		}
+		hosts := map[string]int{}
+		for _, h := range inflight {
+			hosts[h]++
+		}
+		if len(hosts) > 0 {
+			var waits []string
+			for h, n := range hosts {
+				waits = append(waits, fmt.Sprintf("%s×%d", h, n))
+			}
+			sort.Strings(waits)
+			if len(waits) > 6 {
+				waits = append(waits[:6], "…")
+			}
+			parts = append(parts, fmt.Sprintf("%d requests waiting (%s)", len(inflight), strings.Join(waits, ", ")))
+		}
+		parts = append(parts, fmt.Sprintf("%d with the address", tagged))
+		return strings.Join(parts, ", ")
+	}
+	// Until it loaded: it ends sooner, for good, on the page's document
+	// failing, on the browser gone, or on its request not going on.
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		mu.Lock()
+		d, done := mainDoc(), loadAt > 0
+		reason := ""
+		if d != nil {
+			reason = d.failed
+		}
+		mu.Unlock()
+		if reason != "" {
+			return nil, fmt.Errorf("%w: %s", ErrPageFailed, reason)
+		}
+		if done {
+			break
+		}
+		select {
+		case err := <-failed:
+			return nil, err
+		case <-c.done:
+			return nil, gone(c, nil)
+		case <-ctx.Done():
+			mu.Lock()
+			answered := mainDoc() != nil && mainDoc().status > 0
+			mu.Unlock()
+			if answered {
+				return nil, fmt.Errorf("%w: %w (%s)", ErrPageSlow, ctx.Err(), progress())
+			}
+			return nil, fmt.Errorf("%w: %w (%s)", ErrPageFailed, ctx.Err(), progress())
+		case <-tick.C:
+		}
+	}
+	mu.Lock()
+	status := 0
+	if d := mainDoc(); d != nil {
+		status = d.status
+	}
+	mu.Unlock()
+	if status >= 400 {
+		return nil, fmt.Errorf("%w: HTTP %d", ErrSiteDown, status)
 	}
 	var href struct {
 		Result struct {
@@ -507,22 +722,26 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	}
 	call("Runtime.evaluate", map[string]any{"expression": "location.href", "returnByValue": true}, &href)
 	if strings.HasPrefix(href.Result.Value, "chrome-error:") {
-		return nil, ErrPageFailed
+		return nil, fmt.Errorf("%w: the browser showed its error page", ErrPageFailed)
 	}
 
-	// The page's own requests, the ones that matter, come after its load.
+	// The page's own requests, the ones that matter, come after its load;
+	// and those paused are let go before they are counted.
 	until := time.Now().Add(o.Settle)
-	for time.Now().Before(until) {
+	for {
 		mu.Lock()
 		quiet := len(inflight) == 0 && time.Since(lastSeen) >= o.Idle
+		paused := continuing
 		mu.Unlock()
-		if quiet {
+		if paused == 0 && (quiet || !time.Now().Before(until)) {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(150 * time.Millisecond):
+			return nil, fmt.Errorf("%w: %w (%s)", ErrPageSlow, ctx.Err(), progress())
+		case <-c.done:
+			return nil, gone(c, nil)
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 
@@ -531,11 +750,18 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		Result struct {
 			Value string `json:"value"`
 		} `json:"result"`
+		ExceptionDetails json.RawMessage `json:"exceptionDetails"`
 	}
-	call("Runtime.evaluate", map[string]any{
+	err := call("Runtime.evaluate", map[string]any{
 		"expression":    `JSON.stringify(typeof GUser === "object" && GUser ? {id: GUser.userId || 0, name: GUser.nickname || ""} : null)`,
 		"returnByValue": true,
 	}, &who)
+	if err == nil && len(who.ExceptionDetails) > 0 {
+		err = errors.New("the page's script failed")
+	}
+	if err != nil {
+		return nil, gone(c, fmt.Errorf("%w: %v", ErrUnverified, err))
+	}
 	var user *struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
@@ -544,13 +770,54 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 	mu.Lock()
 	n := tagged
 	mu.Unlock()
-	if user != nil && user.ID == 0 && len(o.Cookies) > 0 {
+	took := fmt.Sprintf("page HTTP %d, DOM %.1fs, load %.1fs", status, domAt.Seconds(), loadAt.Seconds())
+	switch {
+	case user == nil:
+		return nil, fmt.Errorf("%w: the page did not say whom it took (%s)", ErrUnverified, took)
+	case user.ID == 0 && len(o.Cookies) > 0:
 		return nil, ErrSignedOut
+	case o.AccountID != 0 && user.ID != o.AccountID:
+		return nil, ErrWrongAccount
+	case n == 0:
+		return nil, fmt.Errorf("%w: no request went with the address (%s)", ErrUnverified, took)
 	}
-	res := &Result{Tagged: n}
-	if user != nil {
-		res.Nickname = user.Name
+	logf("done: %d requests with %s; %s, the account checked", n, o.IP, took)
+	return &Result{Nickname: user.Name, Tagged: n}, nil
+}
+
+// pageDoc is a document the page loaded: of which loader and frame, how it
+// answered, and why it failed, if it did.
+type pageDoc struct {
+	loader, frame string
+	status        int
+	failed        string
+}
+
+// gone is err, or the browser gone, if that is why: what a command failed
+// of, once the connection closed.
+func gone(c *cdp, err error) error {
+	select {
+	case <-c.done:
+		c.mu.Lock()
+		why := c.closed
+		c.mu.Unlock()
+		return fmt.Errorf("%w: %v", ErrBrowserGone, why)
+	default:
+		return err
 	}
-	logf("done: %d requests with %s", n, o.IP)
-	return res, nil
+}
+
+// hostOf is the host of the address u, nothing of its path or query.
+func hostOf(u string) string {
+	if p, err := url.Parse(u); err == nil && p.Host != "" {
+		return p.Host
+	}
+	return "?"
+}
+
+func orText(s, or string) string {
+	if s == "" {
+		return or
+	}
+	return s
 }

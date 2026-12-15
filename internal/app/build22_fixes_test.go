@@ -102,6 +102,15 @@ func TestUnlockLastIsTheAccounts(t *testing.T) {
 	if !a.unlockFailedLately() {
 		t.Error("a failure a moment ago")
 	}
+	// Another account's failure holds none of this one's back.
+	a.settings.UnlockTriedBy = 1
+	if a.unlockFailedLately() {
+		t.Error("account 1's failure held account 2 back")
+	}
+	a.settings.UnlockTriedBy = 2
+	if !a.unlockFailedLately() {
+		t.Error("its own failure")
+	}
 	a.settings.UnlockTried = time.Now().Add(-time.Hour).Unix()
 	a.settings.UnlockLast = a.settings.UnlockTried - 60
 	if a.unlockFailedLately() {

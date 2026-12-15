@@ -59,10 +59,14 @@ func TestReviewRefreshEvidence(t *testing.T) {
 							send(map[string]any{"sessionId": "s", "method": "Fetch.requestPaused", "params": map[string]any{"requestId": "test", "resourceType": "Document", "request": map[string]any{}}})
 						}
 						if !tc.tag {
+							send(map[string]any{"sessionId": "s", "method": "Network.responseReceived", "params": map[string]any{"requestId": "n", "type": "Document", "response": map[string]any{"status": 200}}})
 							send(map[string]any{"sessionId": "s", "method": "Page.loadEventFired"})
 						}
 					}
 					if req.Method == "Fetch.continueRequest" {
+						// The page's own document answers (fork: a refresh
+						// that saw none of it is not taken).
+						send(map[string]any{"sessionId": "s", "method": "Network.responseReceived", "params": map[string]any{"requestId": "n", "type": "Document", "response": map[string]any{"status": 200}}})
 						send(map[string]any{"sessionId": "s", "method": "Page.loadEventFired"})
 					}
 				}

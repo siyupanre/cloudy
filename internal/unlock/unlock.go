@@ -708,6 +708,11 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		if reason != "" {
 			return nil, fmt.Errorf("%w: %s", ErrPageFailed, reason)
 		}
+		if d != nil && d.status >= 400 {
+			// The website said no: no load is waited for (fork, after the
+			// review of build-24).
+			return nil, fmt.Errorf("%w: HTTP %d", ErrSiteDown, d.status)
+		}
 		if ready {
 			logf("its load held up by others' (%s): going on without it", progress())
 			break
@@ -737,17 +742,28 @@ func visit(ctx context.Context, c *cdp, o Options, home *url.URL, logf func(stri
 		status = d.status
 	}
 	mu.Unlock()
-	if status >= 400 {
+	switch {
+	case status >= 400:
 		return nil, fmt.Errorf("%w: HTTP %d", ErrSiteDown, status)
+	case status == 0:
+		// Loaded, but no answer of this navigation's own document was
+		// seen: what loaded may be another (fork, after the review of
+		// build-24).
+		return nil, fmt.Errorf("%w: the page's own document was not seen", ErrUnverified)
 	}
 	var href struct {
 		Result struct {
 			Value string `json:"value"`
 		} `json:"result"`
 	}
-	call("Runtime.evaluate", map[string]any{"expression": "location.href", "returnByValue": true}, &href)
+	if err := call("Runtime.evaluate", map[string]any{"expression": "location.href", "returnByValue": true}, &href); err != nil {
+		return nil, gone(c, fmt.Errorf("%w: where the page is could not be read: %v", ErrUnverified, err))
+	}
 	if strings.HasPrefix(href.Result.Value, "chrome-error:") {
 		return nil, fmt.Errorf("%w: the browser showed its error page", ErrPageFailed)
+	}
+	if at, err := url.Parse(href.Result.Value); err != nil || !strings.EqualFold(at.Hostname(), home.Hostname()) {
+		return nil, fmt.Errorf("%w: the page is not the website's (%s)", ErrUnverified, hostOf(href.Result.Value))
 	}
 
 	// The page's own requests, the ones that matter, come after its load;

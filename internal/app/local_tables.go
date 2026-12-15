@@ -313,9 +313,22 @@ func (a *app) takeMatchRows(rows []export.MatchRow, items []int, songs map[int64
 	}
 	before := map[string]*localMatchEntry{} // what the files had, to go back to
 	fresh := map[string]bool{}              // files this table gave a song
+	// A file one of whose songs could not be checked, a batch failing,
+	// keeps the songs it had, all of them, rather than some of the table's
+	// (fork, after the review of build-24): taken file by file.
+	partly := map[string]bool{}
+	for i, r := range rows {
+		if i < len(items) && items[i] >= 0 && a.lmatch.unchecked[r.ID] {
+			partly[pathKey(r.Path)] = true
+		}
+	}
 	taken := 0
 	for i, r := range rows {
 		if i >= len(items) || items[i] < 0 {
+			continue
+		}
+		if partly[pathKey(r.Path)] {
+			results[i].Result = "这个文件有歌没能向网易云核对（网络问题），保留原来的匹配，稍后重新导入即可"
 			continue
 		}
 		at, ok := byPath[pathKey(r.Path)]
@@ -403,18 +416,27 @@ func containsID(ids []int64, id int64) bool {
 func (a *app) clearTableMatches() {
 	a.loadLocalMatches()
 	n := 0
+	cleared := map[string]localMatchEntry{}
 	for path, e := range a.lmatch.found {
 		if e.By == matchByTable {
+			cleared[path] = e
 			delete(a.lmatch.found, path)
 			n++
 		}
 	}
-	a.lmatch.imported = ""
 	a.lmatch.clearedAt = time.Now().Unix()
 	if n > 0 {
-		a.saveLocalMatches()
+		if a.saveLocalMatches() != nil {
+			// Not cleared on disk: not in the app either (fork).
+			for path, e := range cleared {
+				a.lmatch.found[path] = e
+			}
+			a.say("match-table", "无法保存，导入的匹配没有清除")
+			return
+		}
 		a.refreshLocalTracks()
 	}
+	a.lmatch.imported = ""
 	a.say("match-table", fmt.Sprintf("已清除 %d 个文件的导入匹配", n))
 }
 

@@ -197,7 +197,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
+		if it, ok := byPath[downloadPathKey(path)]; ok && it.Numbered && it.Keyed && it.Grouped && lengthRead(it, path) && it.Size == info.Size() && it.At.Equal(info.ModTime()) && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
 			it.Path = path
 			out = append(out, it)
 			continue
@@ -206,7 +206,7 @@ func scanLibrary(dirs []string, indexed []download.Item, artDir string, progress
 		if err != nil {
 			continue
 		}
-		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true, Grouped: true})
+		out = append(out, download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Size: info.Size(), At: info.ModTime(), Numbered: true, Keyed: true, Grouped: true, Timed: true})
 	}
 	if progress != nil {
 		progress(len(paths), len(paths))
@@ -363,4 +363,12 @@ func (a *app) loadLibraryLater() {
 		return
 	}
 	time.AfterFunc(3*time.Second, func() { a.post(func() { a.loadLibrary(false) }) })
+}
+
+// lengthRead is whether the index's length of the file at path holds: not
+// that of an MP3 read before its Xing header was found where a mono one
+// has it, which came out about half or a third too short, and was refused
+// for matching so (fork, after the review of build-24).
+func lengthRead(it download.Item, path string) bool {
+	return it.Timed || !strings.EqualFold(filepath.Ext(path), ".mp3")
 }

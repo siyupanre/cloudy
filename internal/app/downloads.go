@@ -299,7 +299,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 		info, statErr := os.Stat(path)
 		// Another app wrote its tags since it was read: read again (#347).
 		changed := ok && statErr == nil && !it.ModTime.IsZero() && !it.ModTime.Equal(info.ModTime())
-		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
+		if ok && !changed && downloadComplete(it.Track) && (it.Numbered || it.Tagged) && (it.Tagged || it.Matched || it.Keyed) && it.Grouped && (it.Level != "" || lengthRead(it, path)) && !garbledTrack(it.Track) && !coverGone(it.Track, artDir) {
 			// The index says all there is: the file need not be read.
 			seen[key] = true
 			it.Path = path
@@ -315,7 +315,7 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 				// what its tags say now. Found on NetEase before, it is
 				// found again, by them (fixDownloads).
 				was := it
-				it = download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Numbered: true, Keyed: true, Grouped: true}
+				it = download.Item{Track: downloadFileTrack(*s, artDir), Path: path, Numbered: true, Keyed: true, Grouped: true, Timed: true}
 				it.Size, it.At = was.Size, was.At
 				// Downloaded by Cloudy, it says which song it is.
 				it.Tagged = s.NeteaseID > 0
@@ -331,7 +331,12 @@ func scanDownloadFolder(dir string, indexed []download.Item, artDir string, prog
 					// NetEase's own app says which song it is.
 					it.Track.ID = s.NeteaseID
 				}
-				it.Numbered, it.Keyed, it.Grouped = true, true, true
+				if it.Level == "" && !lengthRead(it, path) && s.Duration > 0 {
+					// The listener's MP3, its length read short before
+					// (fork, lengthRead).
+					it.Track.Duration = s.Duration.Milliseconds()
+				}
+				it.Numbered, it.Keyed, it.Grouped, it.Timed = true, true, true, true
 			}
 			if statErr == nil {
 				it.ModTime = info.ModTime()

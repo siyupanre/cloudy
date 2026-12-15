@@ -384,6 +384,9 @@ type settings struct {
 	// when one was last tried, however it went (fork).
 	UnlockAccount int64 `json:"unlockAccount,omitempty"`
 	UnlockTried   int64 `json:"unlockTried,omitempty"`
+	// UnlockTriedBy is whose UnlockTried is (fork, after the review of
+	// build-24: one account's failure held another's refresh back).
+	UnlockTriedBy int64 `json:"unlockTriedBy,omitempty"`
 	UnlockNoAuto  bool  `json:"unlockNoAuto,omitempty"`
 	// ExportFolder is where 导出我的数据 writes (exports.go); empty for
 	// 「Cloudy 导出」 beside the downloads.

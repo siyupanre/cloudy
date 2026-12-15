@@ -65,6 +65,9 @@ const unlockCooldown = 30 * time.Minute
 // was tried less than unlockCooldown ago.
 func (a *app) unlockFailedLately() bool {
 	s := &a.settings
+	if a.profile != nil && s.UnlockTriedBy != 0 && s.UnlockTriedBy != a.profile.UserID {
+		return false // another account's
+	}
 	return s.UnlockTried > s.UnlockLast && time.Since(time.Unix(s.UnlockTried, 0)) < unlockCooldown
 }
 
@@ -141,7 +144,7 @@ func (a *app) startUnlock(auto bool) {
 				return // another account since: its own refresh is to come
 			}
 			s := &a.settings
-			s.UnlockTried = time.Now().Unix()
+			s.UnlockTried, s.UnlockTriedBy = time.Now().Unix(), account
 			if err != nil {
 				// What worked before is kept as it was: a failed or
 				// unchecked refresh says nothing of it (fork).

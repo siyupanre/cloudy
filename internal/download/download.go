@@ -44,6 +44,10 @@ type Item struct {
 	// which indexes before 1.5.0 did not: such a file is read once more
 	// (#347).
 	Grouped bool `json:"grouped,omitempty"`
+	// Timed says an MP3's length was read as it is since a mono MP3's
+	// Xing header is found where it is (upstream #592): indexes before
+	// lack it, and such a file is read once more (fork).
+	Timed bool `json:"timed,omitempty"`
 	// ModTime is when the file was last changed as it was last read: changed
 	// since, as by another app writing its tags, it is read again.
 	ModTime time.Time `json:"modTime,omitempty"`

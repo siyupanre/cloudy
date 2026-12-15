@@ -149,7 +149,19 @@ func foldSameTime(in []tagged) []Line {
 		}
 		groups = append(groups, []Line{t.Line})
 	}
-	fold := shared*2 >= len(groups)
+	// And only where the lines that share a time are mostly of two
+	// scripts, or one of them has its words timed and the other not, as a
+	// line and its translation: a duet's two voices in one language,
+	// Chinese and Chinese, stay two lines even where they share most times
+	// (fork, after the review of build-24: the second voice became the
+	// first's translation).
+	apart := 0
+	for _, g := range groups {
+		if len(g) > 1 && (scriptOf(g[0].Text) != scriptOf(g[1].Text) || g[0].Timed != g[1].Timed) {
+			apart++
+		}
+	}
+	fold := shared*2 >= len(groups) && apart*2 >= shared
 	var out []Line
 	for _, g := range groups {
 		if !fold || len(g) == 1 {
@@ -211,4 +223,27 @@ func clockAt(s string, m []int) time.Duration {
 		}
 	}
 	return time.Duration(min)*time.Minute + time.Duration(sec)*time.Second + frac
+}
+
+// scriptOf is the script s is written in, as far as telling a line from its
+// translation goes: Japanese (with kana), Korean, Chinese, Latin, or other.
+func scriptOf(s string) string {
+	han := false
+	for _, r := range s {
+		switch {
+		case unicode.In(r, unicode.Hiragana, unicode.Katakana):
+			return "ja"
+		case unicode.Is(unicode.Hangul, r):
+			return "ko"
+		case unicode.Is(unicode.Han, r):
+			han = true
+		}
+	}
+	switch {
+	case han:
+		return "zh"
+	case latinOnly(s):
+		return "latin"
+	}
+	return "other"
 }

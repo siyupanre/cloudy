@@ -346,13 +346,44 @@ func drawSmoke(p *ui.Painter, x, y float32, now time.Time, loud float32, color u
 	}
 }
 
-// tickTimes redraws the view as the next second of the track begins, for
-// the times shown.
-func (a *app) tickTimes(c *ui.Context) {
+// tickTimes redraws the view as the times shown next change: clock rounds
+// to the second, so the time played turns over at each half second, and
+// the time left where what remains does (#602). Redrawn at whole seconds,
+// a redraw between them, as the pointer moved, showed the next second half
+// a second early, and the one after a second and a half later.
+//
+// left says the view shows the time left too; without it, as on the
+// player bar, its turns are no cause to redraw, and the view redraws once a
+// second rather than twice.
+func (a *app) tickTimes(c *ui.Context, left bool) {
 	if a.pl.Playing() && a.pl.Ready() {
-		pos := a.pl.Position()
-		c.After(time.Second - pos%time.Second + 10*time.Millisecond)
+		var dur time.Duration
+		if left {
+			dur = a.pl.Duration()
+		}
+		c.After(nextTimeTick(a.pl.Position(), dur, a.pl.Speed()))
 	}
+}
+
+// nextTimeTick is how long until clock shows another time played, pos, or
+// another time left of dur, at speed, with a moment to spare.
+func nextTimeTick(pos, dur time.Duration, speed float64) time.Duration {
+	until := func(at time.Duration) time.Duration {
+		// The next time pos is at at, past whole seconds.
+		d := (at - pos%time.Second + time.Second) % time.Second
+		if d == 0 {
+			d = time.Second
+		}
+		return d
+	}
+	d := until(time.Second / 2)
+	if dur > 0 {
+		d = min(d, until(((dur-time.Second/2)%time.Second+time.Second)%time.Second))
+	}
+	if speed > 0 {
+		d = time.Duration(float64(d) / speed)
+	}
+	return d + 10*time.Millisecond
 }
 
 // volumeButton is the speaker, which opens the volume in a popover above
@@ -603,7 +634,7 @@ func (a *app) playerBar(c *ui.Context, foreground float32) {
 	p := a.pal
 	pl := a.pl
 	tr := pl.Current()
-	a.tickTimes(c)
+	a.tickTimes(c, false)
 	if a.picked.id != 0 && (tr == nil || tr.ID != a.picked.id || pl.Playing()) {
 		// Played, or gone: it says what it is again.
 		a.picked = pickedUp{}

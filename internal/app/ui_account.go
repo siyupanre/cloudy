@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"runtime"
 	"strings"
@@ -132,6 +133,9 @@ func (a *app) openLogin() {
 			}
 			if err != nil {
 				a.login.err = "无法获取二维码，请检查网络"
+				if why := cmp.Or(netease.Reason(err), netTrouble(err)); why != "" {
+					a.login.err += "（" + why + "）"
+				}
 				return
 			}
 			a.login.key, a.login.code, a.login.status = key, code, netease.QRWaiting

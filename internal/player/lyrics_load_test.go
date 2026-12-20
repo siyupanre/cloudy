@@ -1,6 +1,10 @@
 package player
 
 import (
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -144,5 +148,95 @@ func TestPreloadedLyricsLookForWords(t *testing.T) {
 	run()
 	if p.lyrics[0].Text != "word by word" {
 		t.Fatalf("lines %+v", p.lyrics)
+	}
+}
+
+// A lyrics fetch that fails is tried again, and lyrics that come on a later
+// try show; one that keeps failing says so, not that the song has none
+// (#545).
+func TestFailedLyricsRetryThenSayFailed(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	old := lyricsRetry
+	t.Cleanup(func() { lyricsRetry = old })
+	lyricsRetry = []time.Duration{time.Millisecond, time.Millisecond}
+	tries := 0
+	lyricsOf = func(int64) (netease.LyricTexts, error) {
+		tries++
+		if tries < 3 {
+			return netease.LyricTexts{}, unreachable
+		}
+		return netease.LyricTexts{LRC: "[00:01]back"}, nil
+	}
+	load := startLyrics(*p.track)
+	<-load.done
+	if load.failed || len(load.lines) != 1 || tries != 3 {
+		t.Fatalf("after %d tries: failed %v, lines %+v", tries, load.failed, load.lines)
+	}
+	tries = -10
+	load = startLyrics(*p.track)
+	<-load.done
+	if !load.failed || len(load.lines) != 0 || tries != -7 {
+		t.Fatalf("after %d tries: failed %v, lines %+v", tries+10, load.failed, load.lines)
+	}
+	p.showLyrics(*p.track, load)
+	if !p.LyricsFailed() {
+		t.Fatal("lyrics that could not be fetched show as none")
+	}
+}
+
+// Lyrics NetEase answered it has none to give of are not asked again, and
+// show as none, not as failed; ones no one waits for stop being asked (review).
+func TestLyricsRetryOnlyWhatMayCome(t *testing.T) {
+	p, _ := lyricsFixture(t)
+	old := lyricsRetry
+	t.Cleanup(func() { lyricsRetry = old })
+	lyricsRetry = []time.Duration{time.Millisecond, time.Millisecond}
+	tries := 0
+	lyricsOf = func(int64) (netease.LyricTexts, error) {
+		tries++
+		return netease.LyricTexts{}, errors.New("netease: /api/song/lyric: code 404 not found")
+	}
+	load := startLyrics(*p.track)
+	<-load.done
+	if load.failed || tries != 1 {
+		t.Fatalf("unsupported: %d tries, failed %v", tries, load.failed)
+	}
+	lyricsRetry = []time.Duration{time.Hour}
+	tries = 0
+	lyricsOf = func(int64) (netease.LyricTexts, error) {
+		tries++
+		return netease.LyricTexts{}, unreachable
+	}
+	load = startLyrics(*p.track)
+	load.abandon()
+	select {
+	case <-load.done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("an abandoned load waits out its retry")
+	}
+	if tries != 1 {
+		t.Fatalf("%d tries", tries)
+	}
+}
+
+// unreachable is NetEase out of reach, as the HTTP client says it.
+var unreachable = &url.Error{Op: "Get", URL: "https://music.163.com/api/song/lyric", Err: errors.New("connection reset")}
+
+// A song with lyrics of its own beside it shows them, not 加载失败, while
+// NetEase is out of reach: lyrics found anywhere are no failure (fork).
+func TestLyricsFromFileAreNoFailureOffline(t *testing.T) {
+	lyricsFixture(t)
+	old := lyricsRetry
+	t.Cleanup(func() { lyricsRetry = old })
+	lyricsRetry = []time.Duration{time.Millisecond}
+	lyricsOf = func(int64) (netease.LyricTexts, error) { return netease.LyricTexts{}, unreachable }
+	dir := t.TempDir()
+	song := filepath.Join(dir, "a.mp3")
+	os.WriteFile(song, []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "a.lrc"), []byte("[00:01.00]第一句\n"), 0o644)
+	load := startLyrics(netease.Track{ID: 7, LocalPath: song})
+	<-load.done
+	if load.failed || len(load.lines) != 1 {
+		t.Fatalf("failed %v, lines %+v", load.failed, load.lines)
 	}
 }

@@ -2,11 +2,17 @@ package player
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -74,6 +80,7 @@ func (n *preload) ready() bool {
 // discard stops the preload, and closes its stream once it opened.
 func (n *preload) discard() {
 	n.cancel()
+	n.words.abandon()
 	n.stopMeasure()
 	go func() {
 		<-n.audio
@@ -140,31 +147,91 @@ func (p *Player) level() string {
 
 // A lyricsLoad is a track's lyrics on their way, in lines once done closes.
 type lyricsLoad struct {
-	done  chan struct{}
-	lines []lyrics.Line
+	done   chan struct{}
+	lines  []lyrics.Line
+	failed bool // none, as the source could not be reached: not none it has
+
+	stop     chan struct{} // closed once no one waits for them
+	stopOnce sync.Once
+}
+
+// abandon stops asking again for lyrics no one waits for any more: of a
+// song skipped, or of a preload dropped. Offline, skipping through songs
+// left each one's retries going for 22 s.
+func (l *lyricsLoad) abandon() {
+	if l != nil && l.stop != nil {
+		l.stopOnce.Do(func() { close(l.stop) })
+	}
+}
+
+// abandoned reports whether no one waits for the lyrics any more.
+func (l *lyricsLoad) abandoned() bool {
+	select {
+	case <-l.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 func startLyrics(t netease.Track) *lyricsLoad {
-	l := &lyricsLoad{done: make(chan struct{})}
+	l := &lyricsLoad{done: make(chan struct{}), stop: make(chan struct{})}
 	go func() {
 		defer close(l.done)
-		l.lines = fetchLyrics(t)
+		// A failed fetch is asked again a few times before it is given up
+		// on, and then it says so: never 纯音乐 for a song that has words
+		// (#545). FetchLyrics gives an error only where nothing at all was
+		// found, the listener's own lyrics and the files beside the song
+		// tried too: lyrics found anywhere are never taken for a failure.
+		var err error
+	tries:
+		for i := 0; ; i++ {
+			l.lines, err = fetchLyrics(t)
+			if !lyricsRetryable(err) || len(l.lines) > 0 || i == len(lyricsRetry) {
+				break
+			}
+			select {
+			case <-time.After(lyricsRetry[i]):
+			case <-l.stop:
+				break tries
+			}
+		}
+		l.failed = lyricsRetryable(err) && len(l.lines) == 0
 	}()
 	return l
 }
+
+// lyricsRetryable reports whether lyrics that failed with err may come if
+// asked again: NetEase out of reach, or a reply cut off or not its own (a
+// proxy's page). One that NetEase answered with a code of its own is not
+// asked again, and its song shows as having no words, as before.
+func lyricsRetryable(err error) bool {
+	var ue *url.Error
+	var ne net.Error
+	var se *json.SyntaxError
+	return err != nil && (errors.As(err, &ue) || errors.As(err, &ne) || errors.As(err, &se) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded))
+}
+
+// lyricsRetry are the waits before a failed lyrics fetch is tried again.
+var lyricsRetry = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
 
 // showLyrics shows the lyrics of t, what plays, as from has them, then ones
 // sung word by word in their place if another source has them: unless t
 // plays no more, or its lyrics are asked for again meanwhile.
 func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
+	if p.lyricsWait != from {
+		p.lyricsWait.abandon()
+		p.lyricsWait = from
+	}
 	p.lyricsGen++
 	gen, load := p.gen, p.lyricsGen
-	show := func(lines []lyrics.Line, tell bool) {
+	show := func(lines []lyrics.Line, failed, tell bool) {
 		p.post(func() {
 			if gen != p.gen || load != p.lyricsGen {
 				return
 			}
-			p.lyrics, p.lyricsLoaded = lines, true
+			p.lyrics, p.lyricsLoaded, p.lyricsFailed = lines, true, failed
 			if tell && p.Changed != nil {
 				p.Changed()
 			}
@@ -175,21 +242,23 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 	select {
 	case <-from.done:
 		// What a preload has in already shows at once.
-		p.lyrics, p.lyricsLoaded, shown = from.lines, true, true
+		p.lyrics, p.lyricsLoaded, p.lyricsFailed, shown = from.lines, true, from.failed, true
 	default:
 	}
 	go func() {
 		<-from.done
 		lines := from.lines
 		if !shown {
-			show(lines, again)
+			show(lines, from.failed, again)
 		}
-		if wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines) {
+		// Skipped meanwhile: no words to look for elsewhere. What was found
+		// is still told LyricsShown, as before (fork).
+		if !from.abandoned() && (wantsMoreWords(t, lines) || wantsFoundLyrics(t, lines)) {
 			// Lyrics found of another song or version are left out:
 			// their words and NetEase's translations would not agree (#221).
 			if more := MoreWords(t); len(more) > 0 && lyrics.Agrees(more, lines) {
 				lines = lyrics.KeepTranslations(more, lines)
-				show(lines, true)
+				show(lines, false, true)
 			}
 		}
 		if LyricsShown != nil && t.LocalPath != "" && len(lines) > 0 {
@@ -203,6 +272,7 @@ func (p *Player) showLyrics(t netease.Track, from *lyricsLoad) {
 // their own for it or put them away.
 func (p *Player) ReloadLyrics(changed func(netease.Track) bool) {
 	if n := p.pre; n != nil && changed(n.track) {
+		n.words.abandon()
 		n.words = startLyrics(n.track)
 	}
 	if p.track != nil && changed(*p.track) {
@@ -210,10 +280,10 @@ func (p *Player) ReloadLyrics(changed func(netease.Track) bool) {
 	}
 }
 
-// fetchLyrics fetches a track's lyrics, or none.
-func fetchLyrics(t netease.Track) []lyrics.Line {
-	lines, _ := FetchLyrics(t, lyricsOf)
-	return lines
+// fetchLyrics fetches a track's lyrics, or none, with the error of NetEase
+// when nothing was found anywhere.
+func fetchLyrics(t netease.Track) ([]lyrics.Line, error) {
+	return FetchLyrics(t, lyricsOf)
 }
 
 // FetchLyrics fetches a track's lyrics, as they play and as they are saved:

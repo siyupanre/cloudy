@@ -389,6 +389,11 @@ type lyricClock struct {
 // and still follow it smoothly.
 const lyricClockJump = 60 * time.Millisecond
 
+// lyricClockHold is how far behind the clock the player's position may
+// fall and the clock wait for it rather than go back: further, it was
+// sent back, as by a seek.
+const lyricClockHold = 500 * time.Millisecond
+
 // lyricClockCatch is how fast the clock makes up how far off it is: in
 // that much time, about two thirds of it.
 const lyricClockCatch = 80 * time.Millisecond
@@ -406,9 +411,15 @@ func (k *lyricClock) read(now time.Time, pos time.Duration, song int64, playing 
 	default:
 		guess := k.shown + time.Duration(float64(dt)*max(speed, 0))
 		off := pos - guess
-		if off > lyricClockJump || off < -lyricClockJump {
+		switch {
+		case off < -lyricClockJump && k.shown-pos < lyricClockHold:
+			// A little behind: the output not going yet after a seek, or
+			// stalled. The clock waits for it where it is: snapped back to
+			// it each time it ran 60 ms ahead, the singing stepped back
+			// and forth at the start of a line clicked to (#551).
+		case off > lyricClockJump || off < -lyricClockJump:
 			k.shown = pos
-		} else {
+		default:
 			take := 1 - math.Exp(-float64(dt)/float64(lyricClockCatch))
 			next := guess + time.Duration(float64(off)*take)
 			// Only on: a step back of a few milliseconds would be seen.

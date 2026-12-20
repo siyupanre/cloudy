@@ -22,7 +22,8 @@ var (
 // soon as the app did (#67, found by jiangpiguai). The app's own full
 // screen is left out, and so is one on another monitor than the lyrics'
 // window desk (0: any): a game on the main screen hid the lyrics kept on
-// the second one (a viewer's comment, 2026-11-26).
+// the second one (a viewer's comment, 2026-11-26). The app's own full
+// screen is ownFullscreenInFront's.
 func fullscreenInFront(desk uintptr) bool {
 	if procSHQueryUserNotificationState.Find() != nil {
 		return false
@@ -79,6 +80,36 @@ func fullscreenInFront(desk uintptr) bool {
 		return false
 	}
 	return coversMonitor(win, mi.monitor)
+}
+
+// ownFullscreenInFront reports whether the app's own window main, full
+// screen, is in front on the lyrics' monitor (desk; 0: any): Now Playing
+// in full screen shows the lyrics itself, and the desktop lyrics over it
+// went on showing with 全屏时也显示 off (#594). The app's other windows in
+// front, a menu or a dialog over it, count as it.
+func ownFullscreenInFront(main, desk uintptr) bool {
+	if main == 0 {
+		return false
+	}
+	hwnd, _, _ := procGetForegroundWnd.Call()
+	if hwnd == 0 {
+		return false
+	}
+	var pid uint32
+	procGetWindowThreadProcessIdDesk.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	if int(pid) != os.Getpid() {
+		return false
+	}
+	if v, _, _ := procIsIconicDesk.Call(main); v != 0 {
+		return false
+	}
+	if desk != 0 {
+		mon, _, _ := procMonitorFromWindowDesk.Call(main, 2 /* nearest */)
+		if own, _, _ := procMonitorFromWindowDesk.Call(desk, 2 /* nearest */); own != 0 && own != mon {
+			return false
+		}
+	}
+	return true
 }
 
 // shellWindowClass reports whether a window of class name is the shell's:

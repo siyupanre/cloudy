@@ -383,6 +383,21 @@ type lyricClock struct {
 	shown  time.Duration
 	of     int64 // the song
 	before time.Duration
+
+	seeks int           // the player's seeks it has seen
+	shift time.Duration // the lyrics' offset it has seen
+}
+
+// moved has k take the position as it comes next, a step back too, if the
+// listener moved it since: a seek, or the lyrics' offset changed. A step
+// back under lyricClockHold is otherwise waited out, the clock taking it
+// for the output not going yet (fork, after the review of build-26: a
+// click on the line before, or on the start of the line sung, held the
+// singing until the music caught up).
+func (k *lyricClock) moved(seeks int, shift time.Duration) {
+	if seeks != k.seeks || shift != k.shift {
+		k.seeks, k.shift, k.at = seeks, shift, time.Time{}
+	}
 }
 
 // lyricClockJump is how far off the player's position the clock may be
@@ -443,10 +458,13 @@ func (a *app) lyricNowOn(k *lyricClock, now time.Time, pl *player.Player) time.D
 	}
 	pos := pl.Position()
 	var id int64
+	var shift time.Duration
 	if tr := pl.Current(); tr != nil {
 		id = tr.ID
-		pos += a.lyricShift(id)
+		shift = a.lyricShift(id)
+		pos += shift
 	}
+	k.moved(pl.Seeks(), shift)
 	return k.read(now, pos, id, pl.Playing(), pl.Speed())
 }
 

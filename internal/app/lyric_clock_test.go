@@ -38,3 +38,26 @@ func TestLyricClockNeverStepsBackAfterASeek(t *testing.T) {
 		t.Fatalf("after a seek back: %v, want %v", got, last-2*time.Second)
 	}
 }
+
+// A seek back by less than the clock waits out, as a click on the start of
+// the line sung, is shown at once, not held until the music catches up; a
+// position falling behind with no seek is still waited for (fork, after
+// the review of build-26).
+func TestLyricClockFollowsASeekBack(t *testing.T) {
+	for _, back := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond, 490 * time.Millisecond} {
+		var k lyricClock
+		now := time.Unix(42, 0)
+		at := 30 * time.Second
+		k.moved(0, 0)
+		k.read(now, at, 7, true, 1)
+		now = now.Add(16 * time.Millisecond)
+		k.moved(1, 0)
+		if got := k.read(now, at-back, 7, true, 1); got != at-back {
+			t.Errorf("seek back %v: shown %v, want %v", back, got, at-back)
+		}
+		now = now.Add(16 * time.Millisecond)
+		if got := k.read(now, at-back-200*time.Millisecond, 7, true, 1); got < at-back {
+			t.Errorf("no seek: went back to %v", got)
+		}
+	}
+}

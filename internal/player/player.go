@@ -186,6 +186,7 @@ type Player struct {
 	seeking bool
 	seekTo  time.Duration
 	seekGen int
+	seeks   int // counts the seeks asked for, for Seeks
 	// timeline is set while the system is told the position every
 	// second, as it plays (keepTimeline).
 	timeline bool
@@ -605,6 +606,10 @@ func (p *Player) Repeat() RepeatMode { return p.repeat }
 // Lyrics returns the current track's lyrics, and whether they have loaded.
 func (p *Player) Lyrics() ([]lyrics.Line, bool) { return p.lyrics, p.lyricsLoaded }
 
+// Seeks counts the seeks asked for so far: a clock following the position
+// that sees it change takes the new position as it is, a step back too.
+func (p *Player) Seeks() int { return p.seeks }
+
 // LyricsFailed reports whether what plays has no lyrics shown as they could
 // not be fetched, not as it has none.
 func (p *Player) LyricsFailed() bool { return p.lyricsFailed }
@@ -787,6 +792,7 @@ const seekGap = 30 * time.Millisecond
 // which the audio player fades over a few milliseconds, rather than
 // cutting from one sound to the other with a click.
 func (p *Player) Seek(t time.Duration) {
+	p.seeks++
 	if p.out == nil {
 		p.pending = t
 		return

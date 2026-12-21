@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -96,7 +97,8 @@ func (a *app) toggleSaved(pl netease.Playlist) {
 				// Signed out or in as someone else meanwhile.
 			case err != nil:
 				a.setSaved(pl, !save, max(at, 0))
-				a.toast = "操作失败，请稍后再试"
+				// NetEase's own reason when it gives one (cloudy-netease#10).
+				a.toast = cmp.Or(netease.Reason(err), "操作失败，请稍后再试")
 			case save:
 				a.say("save-playlist", "已收藏")
 			default:

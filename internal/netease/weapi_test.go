@@ -35,6 +35,7 @@ func TestLibraryWritesGoToWeapi(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"code":` + code + `}`)), Request: r}, nil
 	})
 	const like, tracks = "/weapi/song/like", "/weapi/playlist/manipulate/tracks"
+	const save, unsave = "/weapi/playlist/subscribe", "/weapi/playlist/unsubscribe"
 	for _, c := range []struct {
 		name  string
 		do    func() error
@@ -53,6 +54,10 @@ func TestLibraryWritesGoToWeapi(t *testing.T) {
 		{"add again", func() error { return AddToPlaylist(9, 1) }, []string{"502"}, tracks, func(err error) bool { return errors.Is(err, ErrInPlaylist) }},
 		{"add refused", func() error { return AddToPlaylist(9, 1) }, []string{"-460"}, tracks, func(err error) bool { return err != nil }},
 		{"remove", func() error { return RemoveFromPlaylist(9, 1) }, []string{"200"}, tracks, func(err error) bool { return err == nil }},
+		// cloudy#601: the eapi refused every save as 操作过于频繁.
+		{"save playlist", func() error { return SubscribePlaylist(9, true) }, []string{"200"}, save, func(err error) bool { return err == nil }},
+		{"unsave playlist", func() error { return SubscribePlaylist(9, false) }, []string{"200"}, unsave, func(err error) bool { return err == nil }},
+		{"save refused", func() error { return SubscribePlaylist(9, true) }, []string{`405,"message":"操作过于频繁，请稍后再试"`}, save, func(err error) bool { return Reason(err) == "操作过于频繁，请稍后再试" }},
 	} {
 		paths, codes = nil, c.codes
 		want := len(c.codes)

@@ -1,6 +1,7 @@
 package netease
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -126,7 +127,11 @@ func SubscribeAlbum(id int64, subscribe bool) error {
 	return nil
 }
 
-// SubscribePlaylist saves a playlist for the listener, or unsaves it.
+// SubscribePlaylist saves a playlist for the listener, or unsaves it,
+// through the website's weapi: the eapi answered every save with 405
+// 「操作过于频繁，请稍后再试」, even the first of a session (nya-owo/cloudy#601,
+// fixed upstream in cloudy-netease#10). A refusal is a *RefusedError, with
+// NetEase's reason when it gives one.
 func SubscribePlaylist(id int64, subscribe bool) error {
 	path := "/api/playlist/unsubscribe"
 	if subscribe {
@@ -134,13 +139,14 @@ func SubscribePlaylist(id int64, subscribe bool) error {
 	}
 	var res struct {
 		Code    int    `json:"code"`
+		Msg     string `json:"msg"`
 		Message string `json:"message"`
 	}
-	if err := eapiPost(path, map[string]any{"id": strconv.FormatInt(id, 10)}, &res); err != nil {
+	if err := weapiPost(path, map[string]any{"id": strconv.FormatInt(id, 10)}, &res); err != nil {
 		return err
 	}
 	if res.Code != 200 {
-		return fmt.Errorf("netease: %s: code %d %s", path, res.Code, res.Message)
+		return &RefusedError{Op: path, Code: res.Code, Msg: cmp.Or(res.Msg, res.Message)}
 	}
 	return nil
 }

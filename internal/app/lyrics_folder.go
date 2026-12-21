@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -73,13 +74,64 @@ func (a *app) useLyricsFolder() {
 	}
 }
 
+// savedLyricsTag marks the NetEase song lyrics saved of a file were of, as
+// a line of the .lrc that players pass over: "[ncm-id:123]" (fork).
+const savedLyricsTag = "[ncm-id:"
+
+// savedLyricsID is the NetEase song the saved lyrics text was of, 0 for
+// none said: saved by a build before, by the listener, or found by name.
+func savedLyricsID(text string) int64 {
+	i := strings.Index(text, savedLyricsTag)
+	if i < 0 {
+		return 0
+	}
+	rest := text[i+len(savedLyricsTag):]
+	end := strings.IndexByte(rest, ']')
+	if end < 0 {
+		return 0
+	}
+	id, _ := strconv.ParseInt(strings.TrimSpace(rest[:end]), 10, 64)
+	return id
+}
+
+// lyricsIDsOf are the NetEase songs the file it is now stands for: its own
+// tags', what it was matched to, and the songs that play from it by ID.
+func (a *app) lyricsIDsOf(it download.Item) map[int64]bool {
+	ids := map[int64]bool{}
+	if it.Track.ID > 0 {
+		ids[it.Track.ID] = true
+	}
+	if id := a.localMatchFor(it.Path, it.Size); id > 0 {
+		ids[id] = true
+	}
+	if idx, _ := a.localFiles.Load().(*localIndex); idx != nil {
+		key := downloadPathKey(it.Path)
+		for id, path := range idx.ids {
+			if downloadPathKey(path) == key {
+				ids[id] = true
+			}
+		}
+	}
+	return ids
+}
+
 // saveShownLyrics saves lines, what t showed, if t is a file of the local
-// music with no lyrics of its own, and none are saved of it yet.
+// music with no lyrics of its own, and none are saved of it yet: or those
+// saved are of a song the file no longer is, matched again since (fork,
+// after the review of build-26).
 func (a *app) saveShownLyrics(t netease.Track, lines []lyrics.Line) {
 	if a.settings.LyricsNoSave {
 		return
 	}
-	if _, ok := a.libItem(t.LocalPath); !ok {
+	it, ok := a.libItem(t.LocalPath)
+	if !ok {
+		return
+	}
+	ids := a.lyricsIDsOf(it)
+	if t.ID > 0 && len(ids) > 0 && !ids[t.ID] && downloadPathKey(a.localFileFor(t)) != downloadPathKey(t.LocalPath) {
+		// The lyrics of what the file was: matched to another song while
+		// they loaded. They are not the file's, to keep. (A file matched to
+		// nothing says nothing against them.)
 		return
 	}
 	path := player.SavedLyricsPath(t.LocalPath)
@@ -87,8 +139,14 @@ func (a *app) saveShownLyrics(t netease.Track, lines []lyrics.Line) {
 		return
 	}
 	go func() {
-		if _, err := os.Stat(path); err == nil {
-			return // saved before, or what showed
+		if b, err := os.ReadFile(path); err == nil {
+			// Saved before, or what showed: kept, unless saved of a song the
+			// file is no longer (matched again) and these are of what it is.
+			if was := savedLyricsID(string(b)); was <= 0 || ids[was] || t.ID <= 0 || !ids[t.ID] {
+				return
+			}
+		} else if _, err := os.Stat(path); err == nil {
+			return
 		}
 		beside := strings.TrimSuffix(t.LocalPath, filepath.Ext(t.LocalPath)) + ".lrc"
 		if _, err := os.Stat(beside); err == nil {
@@ -104,6 +162,9 @@ func (a *app) saveShownLyrics(t netease.Track, lines []lyrics.Line) {
 		if err != nil || strings.TrimSpace(text) == "" {
 			return
 		}
+		if t.ID > 0 {
+			text = savedLyricsTag + strconv.FormatInt(t.ID, 10) + "]\r\n" + text
+		}
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return
 		}
@@ -113,11 +174,15 @@ func (a *app) saveShownLyrics(t netease.Track, lines []lyrics.Line) {
 	}()
 }
 
-// setLyricsFolder keeps dir, "" for the default, as the lyrics folder.
+// setLyricsFolder keeps dir, "" for the default, as the lyrics folder. The
+// player's hooks stay as useLyricsFolder set them at launch, read off the
+// main thread: only the folder they read changes (fork, after the review
+// of build-26, which caught the hooks set again under a save in progress).
 func (a *app) setLyricsFolder(dir string) {
 	a.settings.LyricsFolder = dir
 	a.changed()
-	a.useLyricsFolder()
+	now := a.lyricsFolder()
+	lyricsFolderNow.Store(&now)
 }
 
 func (a *app) pickLyricsFolder() {

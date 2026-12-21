@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -124,5 +125,62 @@ func TestLegacyLyricsOnlyForAOneName(t *testing.T) {
 	}
 	if player.SavedLyricsPath(one) == player.SavedLyricsPath(other) {
 		t.Error("two files of one name save to one place")
+	}
+}
+
+// A file matched again while its lyrics loaded keeps none of what it was:
+// the late lyrics of the song before are not saved; and lyrics saved of a
+// song the file no longer is give way to those of what it is now (fork,
+// after the review of build-26).
+func TestLyricsSavedOfTheFileItIsNow(t *testing.T) {
+	defer func() { player.LyricsFolder, player.LyricsShown, player.LyricsNameShared = nil, nil, nil }()
+	song := filepath.Join(t.TempDir(), "demo.mp3")
+	os.WriteFile(song, []byte("demo"), 0o644)
+	a := newTestApp()
+	a.settings.LyricsFolder = t.TempDir()
+	a.useLyricsFolder()
+	a.lib.items = []download.Item{{Track: netease.Track{ID: -1}, Path: song, Size: 4}}
+	a.lmatch.loaded = true
+	a.lmatch.found = map[string]localMatchEntry{song: {ID: 8, Size: 4, By: matchByHand}}
+	saved := player.SavedLyricsPath(song)
+	wait := func(want string) string {
+		t.Helper()
+		var b []byte
+		for i := 0; i < 50; i++ {
+			if b, _ = os.ReadFile(saved); strings.Contains(string(b), want) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return string(b)
+	}
+	line := func(text string) []lyrics.Line {
+		return []lyrics.Line{{At: time.Second, Text: text}, {At: 3 * time.Second, Text: "下一行"}}
+	}
+
+	a.saveShownLyrics(netease.Track{ID: 7, LocalPath: song, Duration: 5000}, line("七号的歌词"))
+	time.Sleep(100 * time.Millisecond)
+	if b, err := os.ReadFile(saved); err == nil {
+		t.Fatalf("saved the lyrics of the song the file was: %q", b)
+	}
+
+	// Saved when the file was 7, by a build before this check.
+	os.MkdirAll(filepath.Dir(saved), 0o755)
+	os.WriteFile(saved, []byte("[ncm-id:7]\r\n[00:01.000]七号的歌词\r\n"), 0o644)
+	a.saveShownLyrics(netease.Track{ID: 8, LocalPath: song, Duration: 5000}, line("八号的歌词"))
+	if b := wait("八号"); !strings.Contains(b, "[ncm-id:8]") || strings.Contains(b, "七号") {
+		t.Fatalf("saved: %q", b)
+	}
+	offline := func(int64) (netease.LyricTexts, error) { return netease.LyricTexts{}, errors.New("offline") }
+	if got, _ := player.FetchLyrics(netease.Track{ID: 8, LocalPath: song}, offline); len(got) == 0 || got[0].Text != "八号的歌词" {
+		t.Errorf("read back offline: %+v", got)
+	}
+
+	// Lyrics the file has saved of what it is stay as they are.
+	os.WriteFile(saved, []byte("[ncm-id:8]\r\n[00:01.000]改过的歌词\r\n"), 0o644)
+	a.saveShownLyrics(netease.Track{ID: 8, LocalPath: song, Duration: 5000}, line("八号的歌词"))
+	time.Sleep(100 * time.Millisecond)
+	if b, _ := os.ReadFile(saved); !strings.Contains(string(b), "改过的歌词") {
+		t.Errorf("lyrics of what the file is were written over: %q", b)
 	}
 }

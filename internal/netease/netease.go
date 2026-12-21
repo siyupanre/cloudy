@@ -279,9 +279,28 @@ func do(req *http.Request, out any) error {
 		if msg == "" {
 			msg = status.Msg
 		}
-		return fmt.Errorf("netease: %s: code %d %s", req.URL.Path, status.Code, msg)
+		return &codeError{path: req.URL.Path, code: status.Code, http: res.StatusCode, msg: msg}
 	}
 	return json.Unmarshal(body, out)
+}
+
+// codeError is NetEase answering with a code other than 200.
+type codeError struct {
+	path       string
+	code, http int
+	msg        string
+}
+
+func (e *codeError) Error() string {
+	return fmt.Sprintf("netease: %s: code %d %s", e.path, e.code, e.msg)
+}
+
+// Busy reports whether err is NetEase's servers answering that they could
+// not, for now: an HTTP status or a code of 5xx, worth asking again later,
+// unlike a code that says no (fork, after the review of build-26).
+func Busy(err error) bool {
+	var c *codeError
+	return errors.As(err, &c) && (c.http >= 500 || c.code >= 500 && c.code < 600)
 }
 
 // FeaturedPlaylists returns the playlists the home page recommends.

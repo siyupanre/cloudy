@@ -202,15 +202,16 @@ func startLyrics(t netease.Track) *lyricsLoad {
 }
 
 // lyricsRetryable reports whether lyrics that failed with err may come if
-// asked again: NetEase out of reach, or a reply cut off or not its own (a
-// proxy's page). One that NetEase answered with a code of its own is not
-// asked again, and its song shows as having no words, as before.
+// asked again: NetEase out of reach or busy (5xx), or a reply cut off or
+// not its own (a proxy's page). One that NetEase answered with a code that
+// says no is not asked again, and its song shows as having no words, as
+// before.
 func lyricsRetryable(err error) bool {
 	var ue *url.Error
 	var ne net.Error
 	var se *json.SyntaxError
 	return err != nil && (errors.As(err, &ue) || errors.As(err, &ne) || errors.As(err, &se) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded))
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) || netease.Busy(err))
 }
 
 // lyricsRetry are the waits before a failed lyrics fetch is tried again.

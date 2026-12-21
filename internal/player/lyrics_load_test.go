@@ -2,9 +2,12 @@ package player
 
 import (
 	"errors"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,3 +243,41 @@ func TestLyricsFromFileAreNoFailureOffline(t *testing.T) {
 		t.Fatalf("failed %v, lines %+v", load.failed, load.lines)
 	}
 }
+
+// NetEase answering 503, busy, is asked again like one out of reach, and
+// says 加载失败 if it stays so; a code that says no is asked once (fork,
+// after the review of build-26).
+func TestLyricsRetryWhileNetEaseBusy(t *testing.T) {
+	lyricsFixture(t)
+	old, oldTransport := lyricsRetry, http.DefaultTransport
+	t.Cleanup(func() { lyricsRetry, http.DefaultTransport = old, oldTransport })
+	lyricsRetry = []time.Duration{time.Millisecond, time.Millisecond}
+	lyricsOf = netease.LyricsWithRoman
+	for _, c := range []struct {
+		name       string
+		status     int
+		body       string
+		tries      int
+		wantFailed bool
+	}{
+		{"busy", 503, `{"code":503,"message":"service unavailable"}`, 3, true},
+		{"refused", 200, `{"code":-460,"message":"Cheating"}`, 1, false},
+	} {
+		tries := 0
+		http.DefaultTransport = roundTrip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/song/lyric" {
+				tries++
+			}
+			return &http.Response{StatusCode: c.status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(c.body)), Request: r}, nil
+		})
+		load := startLyrics(netease.Track{ID: 7})
+		<-load.done
+		if tries != c.tries || load.failed != c.wantFailed {
+			t.Errorf("%s: %d tries, failed %v", c.name, tries, load.failed)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
